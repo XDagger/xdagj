@@ -71,6 +71,7 @@ public class JsonRequestHandlerTest {
         assertTrue("Should support xdag_estimateContractGas", handler.supportsMethod("xdag_estimateContractGas"));
         assertTrue("Should support xdag_personal_deployContract", handler.supportsMethod("xdag_personal_deployContract"));
         assertTrue("Should support xdag_personal_callContract", handler.supportsMethod("xdag_personal_callContract"));
+        assertTrue("Should support xdag_gasPrice", handler.supportsMethod("xdag_gasPrice"));
         assertFalse("Should not support unknown_method", handler.supportsMethod("unknown_method"));
         assertFalse("Should not support null method", handler.supportsMethod(null));
     }
@@ -204,29 +205,43 @@ public class JsonRequestHandlerTest {
 
     @Test
     public void testPersonalDeployContractDispatch() throws Exception {
-        when(xdagApi.xdag_personal_deployContract(any(), any(), any(), any()))
+        when(xdagApi.xdag_personal_deployContract(any(), any(), any(), any(), any()))
                 .thenReturn(io.xdag.rpc.model.response.ProcessResponse.builder().code(0).build());
         JsonRpcRequest request = MAPPER.readValue("""
                 {"jsonrpc":"2.0","method":"xdag_personal_deployContract",
-                 "params":["0x600a","1000000","0","password"],"id":"4"}""",
+                 "params":["0x600a","1000000","250","0","password"],"id":"4"}""",
                 JsonRpcRequest.class);
         request.validate();
         assertNotNull(handler.handle(request));
-        verify(xdagApi).xdag_personal_deployContract("0x600a", "1000000", "0", "password");
+        verify(xdagApi).xdag_personal_deployContract("0x600a", "1000000", "250", "0", "password");
     }
 
     @Test
     public void testPersonalCallContractDispatch() throws Exception {
-        when(xdagApi.xdag_personal_callContract(any(), any(), any(), any(), any()))
+        when(xdagApi.xdag_personal_callContract(any(), any(), any(), any(), any(), any()))
                 .thenReturn(io.xdag.rpc.model.response.ProcessResponse.builder().code(0).build());
         JsonRpcRequest request = MAPPER.readValue("""
                 {"jsonrpc":"2.0","method":"xdag_personal_callContract",
-                 "params":["0x1111111111111111111111111111111111111111","0x18160ddd","500000","0","password"],"id":"5"}""",
+                 "params":["0x1111111111111111111111111111111111111111","0x18160ddd","500000","250","0","password"],"id":"5"}""",
                 JsonRpcRequest.class);
         request.validate();
         assertNotNull(handler.handle(request));
         verify(xdagApi).xdag_personal_callContract("0x1111111111111111111111111111111111111111",
-                "0x18160ddd", "500000", "0", "password");
+                "0x18160ddd", "500000", "250", "0", "password");
+    }
+
+    @Test
+    public void testGasPriceDispatch() throws Exception {
+        java.util.Map<String, Object> gas = new java.util.LinkedHashMap<>();
+        gas.put("baseFee", 200);
+        gas.put("blockGasLimit", 30_000_000);
+        when(xdagApi.xdag_gasPrice()).thenReturn(gas);
+
+        JsonRpcRequest request = MAPPER.readValue("""
+                {"jsonrpc":"2.0","method":"xdag_gasPrice","params":[],"id":"6"}""",
+                JsonRpcRequest.class);
+        request.validate();
+        assertEquals(gas, handler.handle(request));
     }
 
     @Test

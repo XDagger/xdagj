@@ -103,8 +103,8 @@ public class Shell extends JlineCommandRegistry implements CommandRegistry, Teln
                 "  xrc status                                  show activation height, chain id and state digest",
                 "  xrc code <address>                          show deployed bytecode",
                 "  xrc storage <address> <slot>                show one storage slot",
-                "  xrc deploy <initCodeHex> [gas] [value]      deploy a contract with the default key",
-                "  xrc call <address> <dataHex> [gas] [value]  call a contract with the default key",
+                "  xrc deploy <initCodeHex> [gas] [gasPrice] [value]      deploy a contract with the default key",
+                "  xrc call <address> <dataHex> [gas] [gasPrice] [value]  call a contract with the default key",
                 "  xrc receipt <txHash>                        show the XRC receipt of a transaction",
                 "  -? --help                    Show help",
         };
@@ -129,16 +129,18 @@ public class Shell extends JlineCommandRegistry implements CommandRegistry, Teln
                     println(commands.xrcStorage(argv.get(1), argv.get(2)));
                 }
                 case "deploy" -> {
-                    requireArg(argv, 2, "xrc deploy <initCodeHex> [gas] [value]");
+                    requireArg(argv, 2, "xrc deploy <initCodeHex> [gas] [gasPrice] [value]");
                     long gas = argv.size() > 2 ? Long.parseLong(argv.get(2)) : 1_000_000L;
-                    long value = argv.size() > 3 ? Long.parseLong(argv.get(3)) : 0L;
-                    println(commands.xrcDeploy(argv.get(1), gas, value));
+                    long gasPrice = argv.size() > 3 ? Long.parseLong(argv.get(3)) : 0L;
+                    long value = argv.size() > 4 ? Long.parseLong(argv.get(4)) : 0L;
+                    println(commands.xrcDeploy(argv.get(1), gas, gasPrice, value));
                 }
                 case "call" -> {
-                    requireArg(argv, 3, "xrc call <address> <dataHex> [gas] [value]");
+                    requireArg(argv, 3, "xrc call <address> <dataHex> [gas] [gasPrice] [value]");
                     long gas = argv.size() > 3 ? Long.parseLong(argv.get(3)) : 500_000L;
-                    long value = argv.size() > 4 ? Long.parseLong(argv.get(4)) : 0L;
-                    println(commands.xrcCall(argv.get(1), argv.get(2), gas, value));
+                    long gasPrice = argv.size() > 4 ? Long.parseLong(argv.get(4)) : 0L;
+                    long value = argv.size() > 5 ? Long.parseLong(argv.get(5)) : 0L;
+                    println(commands.xrcCall(argv.get(1), argv.get(2), gas, gasPrice, value));
                 }
                 case "receipt" -> {
                     requireArg(argv, 2, "xrc receipt <txHash>");

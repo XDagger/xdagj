@@ -30,7 +30,6 @@ import io.xdag.core.Address;
 import io.xdag.core.Block;
 import io.xdag.core.BlockWrapper;
 import io.xdag.core.ImportResult;
-import io.xdag.core.XAmount;
 import io.xdag.core.XdagField;
 import io.xdag.crypto.keys.AddressUtils;
 import io.xdag.crypto.keys.ECKeyPair;
@@ -41,10 +40,9 @@ import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.MutableBytes32;
 import org.apache.tuweni.units.bigints.UInt64;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
-
-import static io.xdag.config.Constants.MIN_GAS;
 
 /**
  * Wallet side helper that builds, signs and submits XRC contract transactions.
@@ -52,6 +50,10 @@ import static io.xdag.config.Constants.MIN_GAS;
  * <p>A deployment or call turns into one transaction block plus N payload blocks. The payload
  * blocks are submitted first (the transaction block references them, so they must exist), then
  * the transaction block itself is connected and broadcast.</p>
+ *
+ * <p>The transaction block carries no ledger fee: gas is charged inside the contract execution as
+ * {@code gasUsed * gasPrice}, paid from the sender balance to the main block coinbase. The wallet
+ * therefore only has to provide a gas limit and a gas price bid.</p>
  */
 public class XrcService {
 
@@ -76,25 +78,53 @@ public class XrcService {
     /**
      * Builds a contract deployment transaction (payload blocks + signed transaction block).
      */
-    public Submission deploy(ECKeyPair key, UInt64 nonce, long gasLimit, long value, byte[] initCode,
-                             XAmount extraFee) throws XrcValidationException {
-        return build(XrcOp.CREATE, key, nonce, gasLimit, value, Bytes.wrap(initCode), Bytes.EMPTY, extraFee);
+    public Submission deploy(ECKeyPair key, UInt64 nonce, long gasLimit, long gasPrice, long value,
+                             byte[] initCode) throws XrcValidationException {
+        return build(XrcOp.CREATE, key, nonce, gasLimit, gasPrice, value,
+                Bytes.wrap(initCode), Bytes.EMPTY);
+    }
+
+    public Submission deploy(ECKeyPair key, UInt64 nonce, long gasLimit, long value, byte[] initCode)
+            throws XrcValidationException {
+        return deploy(key, nonce, gasLimit, engine.getSuggestedGasPrice(), value, initCode);
     }
 
     /**
      * Builds a contract call transaction.
      */
     public Submission call(ECKeyPair key, UInt64 nonce, Bytes contract20, byte[] callData, long gasLimit,
-                           long value, XAmount extraFee) throws XrcValidationException {
+                           long gasPrice, long value) throws XrcValidationException {
         if (contract20 == null || contract20.size() != 20) {
             throw new XrcValidationException("contract address must be 20 bytes");
         }
-        return build(XrcOp.CALL, key, nonce, gasLimit, value,
-                callData == null ? Bytes.EMPTY : Bytes.wrap(callData), contract20, extraFee);
+        return build(XrcOp.CALL, key, nonce, gasLimit, gasPrice, value,
+                callData == null ? Bytes.EMPTY : Bytes.wrap(callData), contract20);
     }
 
-    private Submission build(XrcOp op, ECKeyPair key, UInt64 nonce, long gasLimit, long value, Bytes data,
-                             Bytes to20, XAmount extraFee) throws XrcValidationException {
+    public Submission call(ECKeyPair key, UInt64 nonce, Bytes contract20, byte[] callData, long gasLimit,
+                           long value) throws XrcValidationException {
+        return call(key, nonce, contract20, callData, gasLimit, engine.getSuggestedGasPrice(), value);
+    }
+
+    /**
+     * Compatibility overload for callers that still pass a legacy ledger fee. The ledger fee is
+     * ignored; the current suggested gas price is used instead.
+     */
+    public Submission deploy(ECKeyPair key, UInt64 nonce, long gasLimit, long value, byte[] initCode,
+                             io.xdag.core.XAmount ignoredFee) throws XrcValidationException {
+        return deploy(key, nonce, gasLimit, engine.getSuggestedGasPrice(), value, initCode);
+    }
+
+    /**
+     * Compatibility overload for callers that still pass a legacy ledger fee.
+     */
+    public Submission call(ECKeyPair key, UInt64 nonce, Bytes contract20, byte[] callData, long gasLimit,
+                           long value, io.xdag.core.XAmount ignoredFee) throws XrcValidationException {
+        return call(key, nonce, contract20, callData, gasLimit, engine.getSuggestedGasPrice(), value);
+    }
+
+    private Submission build(XrcOp op, ECKeyPair key, UInt64 nonce, long gasLimit, long gasPrice, long value,
+                             Bytes data, Bytes to20) throws XrcValidationException {
         requireAvailable();
         long nextHeight = kernel.getBlockchain() == null
                 ? 0
@@ -106,22 +136,19 @@ public class XrcService {
         if (nonce == null) {
             throw new XrcValidationException("transaction nonce is required");
         }
-        if (gasLimit < intrinsicGas(op, data.size())) {
-            throw new XrcValidationException("gas limit " + gasLimit + " is below the intrinsic cost "
-                    + intrinsicGas(op, data.size()));
+        if (gasPrice <= 0 || gasPrice > XrcConstants.MAX_GAS_PRICE) {
+            throw new XrcValidationException("gas price out of range: " + gasPrice);
         }
         if (gasLimit > engine.getMaxGasLimit()) {
-            throw new XrcValidationException("gas limit above the protocol maximum: " + engine.getMaxGasLimit());
+            throw new XrcValidationException("gas limit above the local maximum: " + engine.getMaxGasLimit());
         }
         if (value < 0) {
             throw new XrcValidationException("value must be non negative");
         }
         Bytes sender20 = AddressUtils.toBytesAddress(key.getPublicKey());
-        // Safety: the wallet address derived from the key must match the XDAG input address.
-        Bytes inputAddress = Bytes.wrap(toXdagAddress(sender20));
 
-        XrcEnvelope envelope = XrcEnvelope.create(op, engine.getChainId(), nonce.toLong(), gasLimit, value,
-                sender20, to20, data);
+        XrcEnvelope envelope = XrcEnvelope.create(op, engine.getChainId(), nonce.toLong(), gasLimit, gasPrice,
+                value, sender20, to20, data);
         envelope.validate(engine.getChainId(), engine.getMaxGasLimit());
 
         List<byte[]> chunkBytes = XrcPayload.split(envelope.getEncoded());
@@ -132,33 +159,40 @@ public class XrcService {
         }
         XrcRemark remark = XrcRemark.fromEnvelope(envelope, chunkCount);
 
+        long intrinsic = new XrcGasSpec().getTransactionCost(
+                new XrcTransaction(envelope, gasPrice, chunkCount));
+        if (gasLimit < intrinsic) {
+            throw new XrcValidationException("gas limit " + gasLimit + " is below the intrinsic cost " + intrinsic);
+        }
+        if (engine.getBaseFee() > gasPrice) {
+            throw new XrcValidationException("gas price " + gasPrice + " is below the current base fee "
+                    + engine.getBaseFee() + "; use at least " + engine.getSuggestedGasPrice());
+        }
+
         long timestamp = XdagTime.getCurrentTimestamp();
-
-        // payload blocks form a chain; the transaction only references the head, so the contract
-        // size is not limited by the 16 field block layout
         List<Block> payloadBlocks = XrcPayload.buildChain(XrcPayload.of(config), envelope, chunkBytes, timestamp);
-
-        // fee: one minimum gas per payload block plus the ledger's minimum per output
-        XAmount headerFee = extraFee == null ? MIN_GAS.multiply(chunkCount) : extraFee;
-        // getTxFee(block) = headerFee + MIN_GAS * outputs; outputs = change + payload chain head
-        XAmount totalInput = headerFee.add(MIN_GAS.multiply(2L));
 
         MutableBytes32 senderHash = MutableBytes32.create();
         senderHash.set(8, sender20);
         List<Address> links = new ArrayList<>();
-        links.add(new Address(senderHash.mutableCopy(), XdagField.FieldType.XDAG_FIELD_INPUT, totalInput, true));
-        links.add(new Address(senderHash.mutableCopy(), XdagField.FieldType.XDAG_FIELD_OUTPUT, totalInput, true));
+        // The ledger fee is zero: gas is settled by the contract engine. The input and the change
+        // output only keep the regular account transaction shape.
+        links.add(new Address(senderHash.mutableCopy(), XdagField.FieldType.XDAG_FIELD_INPUT,
+                io.xdag.core.XAmount.ZERO, true));
+        links.add(new Address(senderHash.mutableCopy(), XdagField.FieldType.XDAG_FIELD_OUTPUT,
+                io.xdag.core.XAmount.ZERO, true));
         links.add(new Address(payloadBlocks.get(0).getHashLow(), XdagField.FieldType.XDAG_FIELD_OUT,
-                XAmount.ZERO, false));
+                io.xdag.core.XAmount.ZERO, false));
 
         Block txBlock = Block.withRawRemark(config, timestamp, links, null, false, List.of(key),
-                remarkBytes(remark), 0, headerFee, nonce);
+                remarkBytes(remark), 0, io.xdag.core.XAmount.ZERO, nonce);
         txBlock.signOut(key);
 
         Bytes contractAddress = op == XrcOp.CREATE
                 ? Bytes.wrap(HashUtils.calcNewAddress(sender20.toArray(), nonce.toLong()))
                 : to20;
-        return new Submission(op, txBlock, payloadBlocks, envelope, contractAddress, totalInput);
+        return new Submission(op, txBlock, payloadBlocks, envelope, contractAddress,
+                envelope.getMaxGasCost(), gasPrice);
     }
 
     private static byte[] remarkBytes(XrcRemark remark) {
@@ -220,12 +254,11 @@ public class XrcService {
     }
 
     /**
-     * Intrinsic gas cost of an XRC transaction under the pinned EVM specification.
+     * Exact intrinsic gas cost of an XRC transaction (EVM transaction cost plus the payload
+     * surcharge). The executor enforces this value at execution time.
      */
-    public static long intrinsicGas(XrcOp op, int dataLength) {
-        long base = op == XrcOp.CREATE ? 53_000L : 21_000L;
-        // worst case data cost: every byte non-zero (68 gas in the pinned fee schedule)
-        return base + (long) dataLength * 16L;
+    public static long intrinsicGas(XrcEnvelope envelope, int chunkCount) {
+        return new XrcGasSpec().getTransactionCost(new XrcTransaction(envelope, envelope.getGasPrice(), chunkCount));
     }
 
     private void requireAvailable() {
@@ -244,16 +277,18 @@ public class XrcService {
         private final List<Block> payloadBlocks;
         private final XrcEnvelope envelope;
         private final Bytes contractAddress;
-        private final XAmount inputAmount;
+        private final BigInteger maxGasCost;
+        private final long gasPrice;
 
         public Submission(XrcOp op, Block transactionBlock, List<Block> payloadBlocks, XrcEnvelope envelope,
-                          Bytes contractAddress, XAmount inputAmount) {
+                          Bytes contractAddress, BigInteger maxGasCost, long gasPrice) {
             this.op = op;
             this.transactionBlock = transactionBlock;
             this.payloadBlocks = payloadBlocks;
             this.envelope = envelope;
             this.contractAddress = contractAddress;
-            this.inputAmount = inputAmount;
+            this.maxGasCost = maxGasCost;
+            this.gasPrice = gasPrice;
         }
     }
 }

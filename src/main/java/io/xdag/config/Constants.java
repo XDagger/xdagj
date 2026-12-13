@@ -95,6 +95,10 @@ public class Constants {
     public static final short TESTNET_VERSION = 0;
     public static final short DEVNET_VERSION = 0;
 
-    public static final XAmount MIN_GAS = XAmount.of(100, XUnit.MILLI_XDAG);
+    /**
+     * Flat anti-spam fee for legacy (non-XRC) account transactions. Contract transactions do not
+     * use this fee: their fee is the gas used multiplied by the gas price, settled inside XRC.
+     */
+    public static final XAmount LEGACY_TRANSFER_FEE = XAmount.of(100, XUnit.MILLI_XDAG);
 
 }

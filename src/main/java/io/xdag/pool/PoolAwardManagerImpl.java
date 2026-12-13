@@ -44,7 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
 
-import static io.xdag.config.Constants.MIN_GAS;
+import static io.xdag.config.Constants.LEGACY_TRANSFER_FEE;
 import static io.xdag.core.XdagField.FieldType.XDAG_FIELD_IN;
 import static io.xdag.core.XdagField.FieldType.XDAG_FIELD_OUTPUT;
 import static io.xdag.pool.PoolAwardManagerImpl.BlockRewardHistorySender.awardMessageHistoryQueue;
@@ -204,7 +204,7 @@ public class PoolAwardManagerImpl extends AbstractXdagLifecycle implements PoolA
             log.error("mining pool wallet address format error");
             return -6;
         }
-        if (allAmount.multiply(div(fundRation, 100, 6)).lessThanOrEqual(MIN_GAS)) {
+        if (allAmount.multiply(div(fundRation, 100, 6)).lessThanOrEqual(LEGACY_TRANSFER_FEE)) {
             log.error("The community reward ratio is set too small, and the rewards are refused to be distributed.");
             return -7;
         }
@@ -236,7 +236,7 @@ public class PoolAwardManagerImpl extends AbstractXdagLifecycle implements PoolA
         XAmount poolAmount = allAmount.subtract(fundAmount).subtract(nodeAmount);
         // sendAmount = Foundation rewards + Pool rewards
         XAmount sendAmount = allAmount.subtract(nodeAmount);
-        if (fundRation + nodeRation >= 100 || fundAmount.lessThan(MIN_GAS) || poolAmount.lessThan(MIN_GAS)) {
+        if (fundRation + nodeRation >= 100 || fundAmount.lessThan(LEGACY_TRANSFER_FEE) || poolAmount.lessThan(LEGACY_TRANSFER_FEE)) {
             log.error("Block reward distribution failed.The fundRation and nodeRation parameter settings are " +
                     "unreasonable.Your fundRation:{} ," +
                     "nodeRation:{}", fundRation, nodeRation);
@@ -244,12 +244,12 @@ public class PoolAwardManagerImpl extends AbstractXdagLifecycle implements PoolA
         }
         // Amount output: community, pool and node
         ArrayList<Address> receipt = new ArrayList<>(2);
-        if (sendAmount.compareTo(MIN_GAS.multiply(2)) >= 0) {
+        if (sendAmount.compareTo(LEGACY_TRANSFER_FEE.multiply(2)) >= 0) {
             receipt.add(new Address(pubAddress2Hash(fundAddress), XDAG_FIELD_OUTPUT, fundAmount, true));
             receipt.add(new Address(poolWalletAddress, XDAG_FIELD_OUTPUT, poolAmount, true));
-            transactionInfoSender.setAmount(poolAmount.subtract(MIN_GAS).toDecimal(9,
+            transactionInfoSender.setAmount(poolAmount.subtract(LEGACY_TRANSFER_FEE).toDecimal(9,
                     XUnit.XDAG).toPlainString());
-            transactionInfoSender.setFee(MIN_GAS.toDecimal(9, XUnit.XDAG).toPlainString());
+            transactionInfoSender.setFee(LEGACY_TRANSFER_FEE.toDecimal(9, XUnit.XDAG).toPlainString());
             transactionInfoSender.setDonate(fundAmount.toDecimal(9, XUnit.XDAG).toPlainString());
             log.debug("Start payment...");
             transaction(hashLow, receipt, sendAmount, keyPos, transactionInfoSender);
@@ -273,7 +273,7 @@ public class PoolAwardManagerImpl extends AbstractXdagLifecycle implements PoolA
         Address input = new Address(hashLow, XDAG_FIELD_IN, sendAmount, false);
         ECKeyPair inputKey = wallet.getAccount(keyPos);
         inputMap.put(input, inputKey);
-        Block block = blockchain.createNewBlock(inputMap, receipt, false, TX_REMARK, MIN_GAS, null);
+        Block block = blockchain.createNewBlock(inputMap, receipt, false, TX_REMARK, LEGACY_TRANSFER_FEE, null);
         if (inputKey.equals(wallet.getDefKey())) {
             block.signOut(inputKey);
         } else {

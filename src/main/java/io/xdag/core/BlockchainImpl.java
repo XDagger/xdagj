@@ -43,8 +43,11 @@ import io.xdag.crypto.keys.Signer;
 import io.xdag.db.*;
 import io.xdag.db.rocksdb.RocksdbKVSource;
 import io.xdag.db.rocksdb.SnapshotStoreImpl;
+import io.xdag.xrc.XrcBlockContext;
 import io.xdag.xrc.XrcEngine;
 import io.xdag.xrc.XrcExecutionResult;
+import io.xdag.xrc.XrcPayload;
+import io.xdag.xrc.XrcRemark;
 import io.xdag.listener.BlockMessage;
 import io.xdag.listener.Listener;
 import io.xdag.listener.PretopMessage;
@@ -341,7 +344,12 @@ public class BlockchainImpl implements Blockchain {
                 updateBlockFlag(block, BI_EXTRA, true);
             }
 
-            if (isTxBlock(block) && XAmount.ZERO.compareTo(getTxFee(block)) == 0) {
+            // Pure XRC payload blocks are data carriers: they are stored and relayed, but they
+            // must never compete for the PoW main chain.
+            boolean payloadBlock = XrcPayload.isPayloadBlock(block);
+
+            boolean xrcTransaction = isXrcTx(block);
+            if (isTxBlock(block) && !xrcTransaction && XAmount.ZERO.compareTo(getTxFee(block)) == 0) {
                 result = ImportResult.INVALID_BLOCK;
                 result.setErrorInfo("There is a problem with the transaction fee of this transaction block");
                 log.debug("Block's fee is illegal");
@@ -405,8 +413,11 @@ public class BlockchainImpl implements Blockchain {
                                 Base58.encodeCheck(BytesUtils.byte32ToArray(ref.getAddress())));
                         return result;
                     }
-                    // Ensure TX block's input's & output's amount is enough to subtract minGas, Amount must >= 0.1
-                    if (ref != null && (ref.getType() == XDAG_FIELD_INPUT || ref.getType() == XDAG_FIELD_OUTPUT)) {
+                    // Contract transactions carry no ledger fee: gas is settled by the contract
+                    // engine. Their input and change output are zero-valued.
+                    if (xrcTransaction) {
+                        // no ledger fee checks
+                    } else if (ref != null && (ref.getType() == XDAG_FIELD_INPUT || ref.getType() == XDAG_FIELD_OUTPUT)) {
                         if (getTxFee(block).isPositive() && outPutLimit(block).isPositive()) {
                             if (ref.getType() == XDAG_FIELD_INPUT && ref.getAmount().subtract(getTxFee(block)).isNegative()) {
                                 result = ImportResult.INVALID_BLOCK;
@@ -493,7 +504,9 @@ public class BlockchainImpl implements Blockchain {
             }
 
             // Check current main chain
-            checkNewMain();
+            if (!payloadBlock) {
+                checkNewMain();
+            }
 
             // Check if block is ours
             if (checkMineAndAdd(block)) {
@@ -509,7 +522,7 @@ public class BlockchainImpl implements Blockchain {
             processExtraBlock();
 
             // Update main chain based on difficulty
-            if (block.getInfo().getDifficulty().compareTo(xdagTopStatus.getTopDiff()) > 0) {
+            if (!payloadBlock && block.getInfo().getDifficulty().compareTo(xdagTopStatus.getTopDiff()) > 0) {
                 // Fork chain
                 long currentHeight = xdagStats.nmain;
 
@@ -642,7 +655,7 @@ public class BlockchainImpl implements Blockchain {
     public void dealOrphan(Block block) {
         if (kernel.getConfig().getEnableGenerateBlock() && kernel.getPow() != null) {
             UInt64 nonce = UInt64.ZERO;
-            XAmount fee = getTxFee(block);
+            XAmount fee = isXrcTx(block) && xrcEngine != null ? xrcEngine.gasBid(block) : getTxFee(block);
             byte[] address = null;
             if (isAccountTx(block)) {
                 List<Address> refs = block.getLinks();
@@ -662,6 +675,10 @@ public class BlockchainImpl implements Blockchain {
         if (!isTxBlock(block)) {
             return XAmount.ZERO;
         }
+        if (isXrcTx(block)) {
+            // XRC transactions have no ledger fee; gas is paid inside the contract execution.
+            return XAmount.ZERO;
+        }
         XdagBlock xdagBlock = block.getXdagBlock();
         if (xdagBlock == null) {
             return XAmount.ZERO;
@@ -669,13 +686,26 @@ public class BlockchainImpl implements Blockchain {
             Bytes32 header = Bytes32.wrap(xdagBlock.getField(0).getData());
             XAmount fee = XAmount.of(header.getLong(24, ByteOrder.LITTLE_ENDIAN), XUnit.NANO_XDAG);
             if (fee.compareTo(XAmount.ZERO) == 0) {
-                return MIN_GAS.multiply(outPutNum(block));
+                return LEGACY_TRANSFER_FEE.multiply(outPutNum(block));
             } else if (fee.isNegative()) {
                 return XAmount.ZERO;
             } else {
-                return fee.add(MIN_GAS.multiply(outPutNum(block)));
+                return fee.add(LEGACY_TRANSFER_FEE.multiply(outPutNum(block)));
             }
         }
+    }
+
+    /**
+     * Whether a block commits an XRC contract operation (its REMARK starts with the XRC magic).
+     */
+    public boolean isXrcTx(Block block) {
+        if (block == null || block.getInfo() == null) {
+            return false;
+        }
+        if (xrcEngine != null) {
+            return xrcEngine.isXrcTransaction(block);
+        }
+        return XrcRemark.parse(block.getInfo().getRemark()) != null;
     }
 
     /**
@@ -764,15 +794,15 @@ public class BlockchainImpl implements Blockchain {
     }
 
     public XAmount outPutLimit(Block block) {
-        if (!isTxBlock(block)) {
+        if (!isTxBlock(block) || isXrcTx(block)) {
             return XAmount.ZERO;
         }
         XAmount allFee = getTxFee(block);
         int num = outPutNum(block);
         if (num == -1) {
             return XAmount.ZERO;
-        } else if (MIN_GAS.compareTo(allFee.divide(num)) > 0) {
-            return MIN_GAS;
+        } else if (LEGACY_TRANSFER_FEE.compareTo(allFee.divide(num)) > 0) {
+            return LEGACY_TRANSFER_FEE;
         } else {
             return allFee.divide(num);
         }
@@ -1029,10 +1059,10 @@ public class BlockchainImpl implements Blockchain {
      * Execute block and return gas fee
      */
     private XAmount applyBlock(boolean flag, Block block) {
-        return applyBlock(flag, block, flag ? block : null);
+        return applyBlock(flag, block, flag ? block : null, null);
     }
 
-    private XAmount applyBlock(boolean flag, Block block, Block mainBlock) {
+    private XAmount applyBlock(boolean flag, Block block, Block mainBlock, XrcBlockContext xrcContext) {
         // Block already processed
         if ((block.getInfo().flags & BI_MAIN_REF) != 0) {
             return XAmount.ZERO.subtract(XAmount.ONE);
@@ -1057,7 +1087,7 @@ public class BlockchainImpl implements Blockchain {
                 ref = getBlockByHash(link.getAddress(), true);
                 ref.getInfo().setFee(XAmount.ZERO);
 
-                XAmount childGas = applyBlock(false, ref, mainBlock);
+                XAmount childGas = applyBlock(false, ref, mainBlock, xrcContext);
 
                 int refFlag = ref.getInfo().getFlags() & ~(BI_OURS | BI_REMARK);
                 int executionState = 0;
@@ -1164,7 +1194,7 @@ public class BlockchainImpl implements Blockchain {
         // Smart contract execution: only transaction blocks that are being applied by a main
         // block reach this point exactly once (the BI_MAIN_REF guard above prevents replays).
         if (xrcEngine != null && mainBlock != null && isTxBlock(block)) {
-            XrcExecutionResult xrcResult = xrcEngine.apply(block, mainBlock);
+            XrcExecutionResult xrcResult = xrcEngine.apply(block, mainBlock, xrcContext);
             if (xrcResult != null) {
                 log.debug("XRC tx {} executed: success={}, gasUsed={}, contract={}",
                         block.getHashLow().toHexString(), xrcResult.isSuccess(), xrcResult.getGasUsed(),
@@ -1307,9 +1337,15 @@ public class BlockchainImpl implements Blockchain {
             acceptAmount(block, reward);
             xdagStats.nmain++;
 
+            // Per-main-block gas accounting spans every contract transaction applied by this block.
+            XrcBlockContext xrcContext = xrcEngine != null && xrcEngine.isActivated(mainNumber)
+                    ? xrcEngine.beginBlock(block)
+                    : null;
+
             // Recursively execute blocks referenced by main block and get fees
-            XAmount mainBlockFee = applyBlock(true, block, block); //the mainBlock may have tx, return the fee to itself.
+            XAmount mainBlockFee = applyBlock(true, block, block, xrcContext); //the mainBlock may have tx, return the fee to itself.
             if (mainBlockFee.compareTo(XAmount.ZERO) < 0) {// normal mainBlock will not go into this
+                // The block was not applied (duplicate or rejected); do not advance the gas market.
                 return;
             } else {
                 acceptAmount(block, mainBlockFee); //add the fee
@@ -1319,6 +1355,10 @@ public class BlockchainImpl implements Blockchain {
             // Main block REF points to itself
             // TODO: Add fee
             updateBlockRef(block, new Address(block));
+
+            if (xrcContext != null) {
+                xrcEngine.finishBlock(xrcContext);
+            }
 
             if (randomx != null) {
                 randomx.randomXSetForkTime(block);
@@ -1344,6 +1384,9 @@ public class BlockchainImpl implements Blockchain {
 
             acceptAmount(block, XAmount.ZERO.subtract(reward));
             unApplyBlock(block, true);
+            if (xrcEngine != null) {
+                xrcEngine.unwindBlock(block);
+            }
 
             acceptAmount(block, XAmount.ZERO.subtract(block.getFee()));
             if (randomx != null) {

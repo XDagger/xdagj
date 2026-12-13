@@ -67,14 +67,39 @@ public final class XrcConstants {
     /** Fixed size of the envelope header, followed by {@code data}. */
     public static final int ENVELOPE_HEADER_BYTES = 80;
 
-    /** Minimum gas a transaction must be given (EVM base transaction cost is 21000). */
-    public static final long MIN_GAS_LIMIT = 21_000L;
-
     /** Default upper bound for a single transaction gas limit. */
     public static final long DEFAULT_MAX_GAS_LIMIT = 10_000_000L;
 
-    /** The only gas price accepted by XRC v1 (gas is a compute budget, the XDAG fee is charged by the ledger). */
-    public static final long GAS_PRICE = 0L;
+    // ------------------------------------------------------------------
+    // Gas market (protocol constants, not configurable)
+    // ------------------------------------------------------------------
+
+    /** Aggregate gas limit of all contract transactions applied by one main block. */
+    public static final long BLOCK_GAS_LIMIT = 30_000_000L;
+
+    /** Gas usage at which the base fee stays unchanged (half of the block limit). */
+    public static final long BLOCK_GAS_TARGET = BLOCK_GAS_LIMIT / 2;
+
+    /**
+     * Base fee is expressed in native XDAG ledger units per gas. The initial value targets
+     * roughly 0.001 XDAG for a 21,000 gas transfer (1 XDAG = 2^32 native units).
+     */
+    public static final long INITIAL_BASE_FEE = 200L;
+
+    /** The base fee may fall to zero when blocks stay below the target. */
+    public static final long MIN_BASE_FEE = 0L;
+
+    /** Upper bound of the base fee to keep fee arithmetic inside a signed 64 bit value. */
+    public static final long MAX_BASE_FEE = 10_000_000L;
+
+    /** Maximum change of the base fee per block: 1/8 (12.5%). */
+    public static final long BASE_FEE_CHANGE_DENOMINATOR = 8L;
+
+    /** Maximum gas price a user may bid, in native units per gas. */
+    public static final long MAX_GAS_PRICE = 1_000_000_000L;
+
+    /** Gas charged per payload block to account for DAG storage and propagation. */
+    public static final long PAYLOAD_BLOCK_GAS = 5_000L;
 
     /** Size of the envelope commitment stored in the remark. */
     public static final int REMARK_HASH_BYTES = 24;

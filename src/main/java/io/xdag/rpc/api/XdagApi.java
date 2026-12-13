@@ -265,11 +265,18 @@ public interface XdagApi extends XdagLifecycle {
     /**
      * Deploys a contract using the node wallet default key. The passphrase unlocks the wallet.
      */
-    ProcessResponse xdag_personal_deployContract(String initCodeHex, String gas, String value, String passphrase);
+    ProcessResponse xdag_personal_deployContract(String initCodeHex, String gas, String gasPrice,
+                                                 String value, String passphrase);
 
     /**
      * Calls a contract using the node wallet default key. The passphrase unlocks the wallet.
      */
-    ProcessResponse xdag_personal_callContract(String address, String dataHex, String gas, String value,
-                                               String passphrase);
+    ProcessResponse xdag_personal_callContract(String address, String dataHex, String gas, String gasPrice,
+                                               String value, String passphrase);
+
+    /**
+     * Returns the current gas market state: base fee, suggested gas price, block gas limit and
+     * the gas used by the latest main block.
+     */
+    java.util.Map<String, Object> xdag_gasPrice();
 }

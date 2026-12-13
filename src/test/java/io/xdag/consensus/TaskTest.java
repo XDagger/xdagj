@@ -49,7 +49,7 @@ import org.junit.Test;
 import java.io.IOException;
 import java.util.Collections;
 
-import static io.xdag.config.Constants.MIN_GAS;
+import static io.xdag.config.Constants.LEGACY_TRANSFER_FEE;
 import static io.xdag.core.XUnit.XDAG;
 import static io.xdag.pool.PoolAwardManagerImpl.BlockRewardHistorySender.awardMessageHistoryQueue;
 import static io.xdag.utils.BasicUtils.*;
@@ -168,10 +168,10 @@ public class TaskTest {
         Bytes randomBytes = Bytes.random(12);
         wallet.unlock("password");
         transactionInfoSender.setShare(Bytes32.wrap(BytesUtils.merge(hash2byte(keyPair2Hash(wallet.getDefKey())), randomBytes.toArray())));
-        transactionInfoSender.setFee(MIN_GAS.toDecimal(9, XDAG).toPlainString());
+        transactionInfoSender.setFee(LEGACY_TRANSFER_FEE.toDecimal(9, XDAG).toPlainString());
         XAmount amount = XAmount.of(64, XDAG);
         XAmount fundAmount = amount.multiply(div(fundRation, 100, 6));
-        transactionInfoSender.setAmount(amount.subtract(MIN_GAS).subtract(fundAmount).toDecimal(9,
+        transactionInfoSender.setAmount(amount.subtract(LEGACY_TRANSFER_FEE).subtract(fundAmount).toDecimal(9,
                 XDAG).toPlainString());
         transactionInfoSender.setDonate(fundAmount.toDecimal(9, XDAG).toPlainString());
         JsonElement element = JsonParser.parseString(transactionInfoSender.toJsonString());
@@ -180,9 +180,9 @@ public class TaskTest {
         assertEquals(jsonObject.get("txBlock").getAsString(), txHash.toUnprefixedHexString());
         assertEquals(jsonObject.get("preHash").getAsString(), preHash.toUnprefixedHexString());
         assertEquals(jsonObject.get("share").getAsString(), Bytes32.wrap(BytesUtils.merge(hash2byte(keyPair2Hash(wallet.getDefKey())), randomBytes.toArray())).toUnprefixedHexString());
-        assertEquals(jsonObject.get("amount").getAsString(), amount.subtract(MIN_GAS).subtract(fundAmount).toDecimal(9,
+        assertEquals(jsonObject.get("amount").getAsString(), amount.subtract(LEGACY_TRANSFER_FEE).subtract(fundAmount).toDecimal(9,
                 XDAG).toPlainString());
-        assertEquals(jsonObject.get("fee").getAsString(), MIN_GAS.toDecimal(9, XDAG).toPlainString());
+        assertEquals(jsonObject.get("fee").getAsString(), LEGACY_TRANSFER_FEE.toDecimal(9, XDAG).toPlainString());
         assertEquals(jsonObject.get("donateBlock").getAsString(), txHash.toUnprefixedHexString());
         assertEquals(jsonObject.get("donate").getAsString(), fundAmount.toDecimal(9, XDAG).toPlainString());
     }
@@ -206,10 +206,10 @@ public class TaskTest {
         // send to pool
         double fundRation = 5;
         PoolAwardManagerImpl.TransactionInfoSender transactionInfoSender = new PoolAwardManagerImpl.TransactionInfoSender();
-        transactionInfoSender.setFee(MIN_GAS.toDecimal(9, XDAG).toPlainString());
+        transactionInfoSender.setFee(LEGACY_TRANSFER_FEE.toDecimal(9, XDAG).toPlainString());
         XAmount amount = XAmount.of(64, XDAG);
         XAmount fundAmount = amount.multiply(div(fundRation, 100, 6));
-        transactionInfoSender.setAmount(amount.subtract(MIN_GAS).subtract(fundAmount).toDecimal(9, XDAG).toPlainString());
+        transactionInfoSender.setAmount(amount.subtract(LEGACY_TRANSFER_FEE).subtract(fundAmount).toDecimal(9, XDAG).toPlainString());
         transactionInfoSender.setDonate(fundAmount.toDecimal(9, XDAG).toPlainString());
         for (int i = 0; i < 16; i++) {
             Bytes32 preHash = Bytes32.wrap(CryptoProvider.nextBytes(32));

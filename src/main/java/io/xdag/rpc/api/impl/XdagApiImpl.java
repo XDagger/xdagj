@@ -708,7 +708,7 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
             XAmount Amount = txHistory.getAddress().getAmount();
             // Check if it's a transaction block, only subtract 0.1 if it has inputs
 //            if (!block.getInputs().isEmpty() && txHistory.getAddress().getType().equals(XDAG_FIELD_OUTPUT)) {
-//                Amount = Amount.subtract(MIN_GAS);
+//                Amount = Amount.subtract(LEGACY_TRANSFER_FEE);
 //            }
             BlockResponse.TxLink.TxLinkBuilder txLinkBuilder = BlockResponse.TxLink.builder();
             txLinkBuilder.address(hash2Address(txHistory.getAddress().getAddress()))
@@ -737,7 +737,7 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
                 .amount(block.getInfo().getRef() == null ? String.format("%.9f", amount2xdag(0)) : kernel.getBlockStore().getBlockInfoByHash(block.getHashLow()).getFee().toDecimal(9, XUnit.XDAG).toPlainString())
 //                        (getStateByFlags(block.getInfo().getFlags()).equals(MAIN.getDesc()) ? kernel.getBlockStore().getBlockInfoByHash(block.getHashLow()).getFee().toDecimal(9, XUnit.XDAG).toPlainString() :
 //                                (block.getInputs().isEmpty() ? XAmount.ZERO.toDecimal(9, XUnit.XDAG).toPlainString() :
-//                                        MIN_GAS.multiply(block.getOutputs().size()).toDecimal(9, XUnit.XDAG).toPlainString())))// calculate the fee
+//                                        LEGACY_TRANSFER_FEE.multiply(block.getOutputs().size()).toDecimal(9, XUnit.XDAG).toPlainString())))// calculate the fee
                 .direction(2);
         links.add(fee.build());
 
@@ -1139,6 +1139,8 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
         result.put("op", receipt.getOp() == null ? "" : receipt.getOp().name());
         result.put("success", receipt.isSuccess());
         result.put("gasUsed", receipt.getGasUsed());
+        result.put("gasPrice", receipt.getGasPrice());
+        result.put("feePaidNative", receipt.getFeePaid());
         result.put("valueNative", receipt.getValue());
         result.put("returnData", receipt.getReturnData().toHexString());
         result.put("error", receipt.getError());
@@ -1179,8 +1181,8 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
 
 
     @Override
-    public ProcessResponse xdag_personal_deployContract(String initCodeHex, String gas, String value,
-                                                        String passphrase) {
+    public ProcessResponse xdag_personal_deployContract(String initCodeHex, String gas, String gasPrice,
+                                                        String value, String passphrase) {
         ProcessResponse result = ProcessResponse.builder().code(SUCCESS).build();
         checkPassword(passphrase, result);
         if (result.getCode() != SUCCESS) {
@@ -1193,9 +1195,11 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
             byte[] sender = toBytesAddress(key).toArray();
             UInt64 nonce = kernel.getAddressStore().getTxQuantity(sender).add(UInt64.ONE);
             long gasLimit = gas == null || gas.isBlank() ? engine.getMaxGasLimit() : Long.parseLong(gas.trim());
+            long price = gasPrice == null || gasPrice.isBlank() ? engine.getSuggestedGasPrice()
+                    : Long.parseLong(gasPrice.trim());
             long nativeValue = value == null || value.isBlank() ? 0L : XrcEngine.parseNative(value).longValueExact();
-            XrcService.Submission submission = service.deploy(key, nonce, gasLimit, nativeValue,
-                    parseHex(initCodeHex).toArray(), XAmount.ZERO);
+            XrcService.Submission submission = service.deploy(key, nonce, gasLimit, price, nativeValue,
+                    parseHex(initCodeHex).toArray());
             if (!service.submit(submission)) {
                 return ProcessResponse.builder().code(ERR_XDAG_PARAM)
                         .errMsg("contract deployment transaction was rejected by the local chain").build();
@@ -1213,8 +1217,8 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
     }
 
     @Override
-    public ProcessResponse xdag_personal_callContract(String address, String dataHex, String gas, String value,
-                                                      String passphrase) {
+    public ProcessResponse xdag_personal_callContract(String address, String dataHex, String gas, String gasPrice,
+                                                      String value, String passphrase) {
         ProcessResponse result = ProcessResponse.builder().code(SUCCESS).build();
         checkPassword(passphrase, result);
         if (result.getCode() != SUCCESS) {
@@ -1228,10 +1232,12 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
             byte[] sender = toBytesAddress(key).toArray();
             UInt64 nonce = kernel.getAddressStore().getTxQuantity(sender).add(UInt64.ONE);
             long gasLimit = gas == null || gas.isBlank() ? engine.getMaxGasLimit() : Long.parseLong(gas.trim());
+            long price = gasPrice == null || gasPrice.isBlank() ? engine.getSuggestedGasPrice()
+                    : Long.parseLong(gasPrice.trim());
             long nativeValue = value == null || value.isBlank() ? 0L : XrcEngine.parseNative(value).longValueExact();
             XrcService.Submission submission = service.call(key, nonce, contract,
                     dataHex == null || dataHex.isBlank() ? new byte[0] : parseHex(dataHex).toArray(),
-                    gasLimit, nativeValue, XAmount.ZERO);
+                    gasLimit, price, nativeValue);
             if (!service.submit(submission)) {
                 return ProcessResponse.builder().code(ERR_XDAG_PARAM)
                         .errMsg("contract call transaction was rejected by the local chain").build();
@@ -1246,6 +1252,21 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
         } catch (AddressFormatException e) {
             return ProcessResponse.builder().code(ERR_XDAG_PARAM).errMsg(e.getMessage()).build();
         }
+    }
+
+    @Override
+    public Map<String, Object> xdag_gasPrice() {
+        XrcEngine engine = requireXrc();
+        Map<String, Object> gas = new LinkedHashMap<>();
+        gas.put("baseFee", engine.getBaseFee());
+        gas.put("suggestedGasPrice", engine.getSuggestedGasPrice());
+        gas.put("gasPriceUnit", "native XDAG units per gas (1 XDAG = 2^32 units)");
+        gas.put("blockGasLimit", engine.getBlockGasLimit());
+        gas.put("blockGasTarget", engine.getBlockGasTarget());
+        gas.put("lastBlockGasUsed", engine.getLastBlockGasUsed());
+        gas.put("maxGasPrice", io.xdag.xrc.XrcConstants.MAX_GAS_PRICE);
+        gas.put("maxGasPerTransaction", engine.getMaxGasLimit());
+        return gas;
     }
 
     private XrcEngine requireXrc() {

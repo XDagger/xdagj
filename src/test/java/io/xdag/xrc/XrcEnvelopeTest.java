@@ -51,14 +51,14 @@ public class XrcEnvelopeTest {
     @Test
     public void testRoundTripCall() throws Exception {
         Bytes data = Bytes.fromHexString("0xa9059cbb00000000000000000000000000000000000000000000000000000000000000ff");
-        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID, 7, 500_000, 1234, SENDER, CONTRACT, data);
+        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID, 7, 500_000, 200L, 1234, SENDER, CONTRACT, data);
         byte[] encoded = env.getEncoded();
         XrcEnvelope decoded = XrcEnvelope.decode(encoded);
         assertEquals(XrcOp.CALL, decoded.getOp());
         assertEquals(CHAIN_ID, decoded.getChainId());
         assertEquals(7, decoded.getNonce());
         assertEquals(500_000, decoded.getGasLimit());
-        assertEquals(0, decoded.getGasPrice());
+        assertEquals(200, decoded.getGasPrice());
         assertEquals(1234, decoded.getValue());
         assertEquals(SENDER, decoded.getSender());
         assertEquals(CONTRACT, decoded.getTo());
@@ -71,7 +71,7 @@ public class XrcEnvelopeTest {
     @Test
     public void testRoundTripCreate() throws Exception {
         Bytes initCode = Bytes.fromHexString("0x600a600c600039600a6000f3602a60005260206000f3");
-        XrcEnvelope env = XrcEnvelope.create(XrcOp.CREATE, CHAIN_ID, 1, 1_000_000, 0, SENDER, Bytes.EMPTY, initCode);
+        XrcEnvelope env = XrcEnvelope.create(XrcOp.CREATE, CHAIN_ID, 1, 1_000_000, 200L, 0, SENDER, Bytes.EMPTY, initCode);
         XrcEnvelope decoded = XrcEnvelope.decode(env.getEncoded());
         assertEquals(XrcOp.CREATE, decoded.getOp());
         assertEquals(initCode, decoded.getData());
@@ -81,41 +81,51 @@ public class XrcEnvelopeTest {
 
     @Test(expected = XrcValidationException.class)
     public void testRejectsWrongChainId() throws Exception {
-        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID + 1, 1, 100_000, 0, SENDER, CONTRACT, Bytes.EMPTY);
+        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID + 1, 1, 100_000, 200L, 0, SENDER, CONTRACT, Bytes.EMPTY);
         env.validate(CHAIN_ID, 10_000_000);
     }
 
     @Test(expected = XrcValidationException.class)
-    public void testRejectsNonZeroGasPrice() throws Exception {
-        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID, 1, 100_000, 0, SENDER, CONTRACT, Bytes.EMPTY);
-        // encoded gas price is zero; craft a raw envelope with a non-zero price
-        byte[] raw = env.getEncoded();
-        raw[20] = 1;
-        XrcEnvelope.decode(raw).validate(CHAIN_ID, 10_000_000);
+    public void testRejectsZeroGasPrice() throws Exception {
+        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID, 1, 100_000, 0L, 0, SENDER, CONTRACT, Bytes.EMPTY);
+        env.validate(CHAIN_ID, 10_000_000);
+    }
+
+    @Test(expected = XrcValidationException.class)
+    public void testRejectsExcessiveGasPrice() throws Exception {
+        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID, 1, 100_000,
+                XrcConstants.MAX_GAS_PRICE + 1, 0, SENDER, CONTRACT, Bytes.EMPTY);
+        env.validate(CHAIN_ID, 10_000_000);
+    }
+
+    @Test(expected = XrcValidationException.class)
+    public void testRejectsGasPriceBelowBaseFee() throws Exception {
+        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID, 1, 100_000, 199L, 0, SENDER, CONTRACT, Bytes.EMPTY);
+        env.validateGasPrice(200L);
     }
 
     @Test(expected = XrcValidationException.class)
     public void testRejectsCreateWithDestination() throws Exception {
-        XrcEnvelope env = XrcEnvelope.create(XrcOp.CREATE, CHAIN_ID, 1, 100_000, 0, SENDER, CONTRACT,
+        XrcEnvelope env = XrcEnvelope.create(XrcOp.CREATE, CHAIN_ID, 1, 100_000, 200L, 0, SENDER, CONTRACT,
                 Bytes.fromHexString("0x00"));
         env.validate(CHAIN_ID, 10_000_000);
     }
 
     @Test(expected = XrcValidationException.class)
     public void testRejectsCallWithoutDestination() throws Exception {
-        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID, 1, 100_000, 0, SENDER, Bytes.EMPTY, Bytes.EMPTY);
+        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID, 1, 100_000, 200L, 0, SENDER, Bytes.EMPTY, Bytes.EMPTY);
         env.validate(CHAIN_ID, 10_000_000);
     }
 
     @Test(expected = XrcValidationException.class)
-    public void testRejectsLowGas() throws Exception {
-        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID, 1, 1000, 0, SENDER, CONTRACT, Bytes.EMPTY);
+    public void testRejectsZeroGasLimit() throws Exception {
+        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID, 1, 0, 200L, 0, SENDER, CONTRACT, Bytes.EMPTY);
         env.validate(CHAIN_ID, 10_000_000);
     }
 
     @Test
     public void testValidateAgainstTransaction() throws Exception {
-        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID, 9, 100_000, 0, SENDER, CONTRACT, Bytes.EMPTY);
+        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID, 9, 100_000, 200L, 0, SENDER, CONTRACT, Bytes.EMPTY);
         env.validateAgainst(9, SENDER);
         try {
             env.validateAgainst(10, SENDER);
@@ -133,7 +143,7 @@ public class XrcEnvelopeTest {
 
     @Test
     public void testRemarkRoundTrip() throws Exception {
-        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID, 3, 100_000, 0, SENDER, CONTRACT,
+        XrcEnvelope env = XrcEnvelope.create(XrcOp.CALL, CHAIN_ID, 3, 100_000, 200L, 0, SENDER, CONTRACT,
                 Bytes.fromHexString("0x12345678"));
         int chunks = XrcPayload.chunkCount(env);
         XrcRemark remark = XrcRemark.fromEnvelope(env, chunks);

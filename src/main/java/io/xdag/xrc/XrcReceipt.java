@@ -37,7 +37,7 @@ import java.util.List;
  */
 public final class XrcReceipt {
 
-    public static final byte VERSION = 1;
+    public static final byte VERSION = 2;
 
     private final byte[] txHash;
     private final byte[] blockHash;
@@ -47,14 +47,16 @@ public final class XrcReceipt {
     private final XrcOp op;
     private final boolean success;
     private final long gasUsed;
+    private final long gasPrice;
+    private final long feePaid;
     private final long value;
     private final Bytes returnData;
     private final List<XrcLog> logs;
     private final String error;
 
     public XrcReceipt(byte[] txHash, byte[] blockHash, long mainHeight, byte[] sender, byte[] contract,
-                      XrcOp op, boolean success, long gasUsed, long value, Bytes returnData,
-                      List<XrcLog> logs, String error) {
+                      XrcOp op, boolean success, long gasUsed, long gasPrice, long feePaid, long value,
+                      Bytes returnData, List<XrcLog> logs, String error) {
         this.txHash = txHash;
         this.blockHash = blockHash;
         this.mainHeight = mainHeight;
@@ -63,6 +65,8 @@ public final class XrcReceipt {
         this.op = op;
         this.success = success;
         this.gasUsed = gasUsed;
+        this.gasPrice = gasPrice;
+        this.feePaid = feePaid;
         this.value = value;
         this.returnData = returnData == null ? Bytes.EMPTY : returnData;
         this.logs = logs == null ? new ArrayList<>() : logs;
@@ -101,6 +105,14 @@ public final class XrcReceipt {
         return gasUsed;
     }
 
+    public long getGasPrice() {
+        return gasPrice;
+    }
+
+    public long getFeePaid() {
+        return feePaid;
+    }
+
     public long getValue() {
         return value;
     }
@@ -128,6 +140,8 @@ public final class XrcReceipt {
         encoder.writeByte(op == null ? 0 : op.getCode());
         encoder.writeBoolean(success);
         encoder.writeLong(gasUsed);
+        encoder.writeLong(gasPrice);
+        encoder.writeLong(feePaid);
         encoder.writeLong(value);
         encoder.writeBytes(returnData.toArray());
         encoder.writeInt(logs.size());
@@ -160,6 +174,8 @@ public final class XrcReceipt {
         byte opCode = decoder.readByte();
         boolean success = decoder.readBoolean();
         long gasUsed = decoder.readLong();
+        long gasPrice = decoder.readLong();
+        long feePaid = decoder.readLong();
         long value = decoder.readLong();
         Bytes returnData = Bytes.wrap(decoder.readBytes());
         int logCount = decoder.readInt();
@@ -176,7 +192,7 @@ public final class XrcReceipt {
         }
         String error = decoder.readString();
         return new XrcReceipt(txHash, blockHash, mainHeight, sender, contract, XrcOp.of(opCode), success,
-                gasUsed, value, returnData, logs, error);
+                gasUsed, gasPrice, feePaid, value, returnData, logs, error);
     }
 
     @Override
@@ -186,6 +202,8 @@ public final class XrcReceipt {
                 ", op=" + op +
                 ", success=" + success +
                 ", gasUsed=" + gasUsed +
+                ", gasPrice=" + gasPrice +
+                ", feePaid=" + feePaid +
                 ", value=" + value +
                 ", logs=" + logs.size() +
                 (error.isEmpty() ? "" : ", error=" + error) +

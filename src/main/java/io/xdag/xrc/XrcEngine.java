@@ -29,6 +29,7 @@ import io.xdag.config.spec.XrcSpec;
 import io.xdag.core.Address;
 import io.xdag.core.Block;
 import io.xdag.core.Blockchain;
+import io.xdag.core.XAmount;
 import io.xdag.db.AddressStore;
 import io.xdag.db.rocksdb.DatabaseName;
 import io.xdag.db.rocksdb.KVSource;
@@ -62,9 +63,14 @@ import java.util.Set;
  * the applied main chain, and from {@code BlockchainImpl#unApplyBlock} when a re-organization
  * removes that transaction again.</p>
  *
- * <p>Execution is deterministic: the EVM specification is pinned ({@link ConstantinopleSpec}),
- * balances are integers in the native ledger unit, timestamps come from the enclosing main
- * block, and no wall-clock or host specific value is observable by contract code.</p>
+ * <p>Execution is deterministic: the EVM specification is pinned ({@link XrcGasSpec}), balances
+ * are integers in the native ledger unit, timestamps come from the enclosing main block, and no
+ * wall-clock or host specific value is observable by contract code.</p>
+ *
+ * <p>The gas market is deterministic as well. The base fee is fixed for a main block and adjusted
+ * from the aggregate gas used by that block. A transaction must bid at least the base fee, may
+ * consume at most its gas limit, and the whole {@code gasUsed * gasPrice} fee is paid from the
+ * sender to the main block coinbase. There is no protocol minimum gas price.</p>
  */
 @Slf4j
 public class XrcEngine {
@@ -78,14 +84,16 @@ public class XrcEngine {
     private final io.xdag.db.BlockStore blockStore;
     private final XrcContractStore contractStore;
     private final XrcLedger ledger;
-    private final ConstantinopleSpec evmSpec = new ConstantinopleSpec();
+    private final XrcGasMarket gasMarket;
+    private final XrcGasSpec evmSpec = new XrcGasSpec();
 
     private final int chainId;
-    /** Local wallet/API policy; not used for consensus validation (see protocol caps below). */
+    /** Local wallet/API policy; not used for consensus validation. */
     private final long maxGasLimit;
     private final int maxPayloadChunks;
     /** Protocol caps: fixed constants so that a misconfigured node cannot diverge. */
     private static final long PROTOCOL_MAX_GAS_LIMIT = XrcConstants.DEFAULT_MAX_GAS_LIMIT;
+    private static final long PROTOCOL_BLOCK_GAS_LIMIT = XrcConstants.BLOCK_GAS_LIMIT;
     private static final int PROTOCOL_MAX_PAYLOAD_CHUNKS = XrcConstants.MAX_PAYLOAD_CHUNKS;
 
     private final byte[] emptyDigest = new byte[32];
@@ -104,6 +112,7 @@ public class XrcEngine {
         this.contractStore = new XrcContractStore(db);
         this.contractStore.init();
         this.ledger = new XrcLedger(addressStore);
+        this.gasMarket = new XrcGasMarket(contractStore);
         recoverPendingJournals();
         validateSnapshotCompatibility();
     }
@@ -130,9 +139,8 @@ public class XrcEngine {
     }
 
     /**
-     * Creates the engine when XRC is enabled, otherwise returns {@code null}. Never throws: a
-     * node that cannot initialise the contract database simply runs without contract execution
-     * and logs a fatal configuration error.
+     * Creates the engine when XRC is enabled, otherwise returns {@code null}. A node that has
+     * XRC enabled but cannot initialise the engine fails to start instead of silently diverging.
      */
     public static XrcEngine create(Kernel kernel) {
         XrcSpec spec = kernel.getConfig().getXrcSpec();
@@ -141,14 +149,12 @@ public class XrcEngine {
             return null;
         }
         if (kernel.getDbFactory() == null || kernel.getAddressStore() == null || kernel.getBlockStore() == null) {
-            // Running without contract execution while peers execute would silently diverge the
-            // contract state, so a node that has XRC enabled must fail to start instead.
             throw new IllegalStateException("XRC is enabled but the storage layer is not initialised");
         }
         try {
             XrcEngine engine = new XrcEngine(kernel);
-            log.info("XRC engine initialised: chainId={}, activationHeight={}, evm={}, stateDigest={}",
-                    engine.chainId, spec.getXrcActivationHeight(), EVM_VERSION,
+            log.info("XRC engine initialised: chainId={}, activationHeight={}, evm={}, baseFee={}, stateDigest={}",
+                    engine.chainId, spec.getXrcActivationHeight(), EVM_VERSION, engine.getBaseFee(),
                     org.bouncycastle.util.encoders.Hex.toHexString(engine.getStateDigest().toArray()));
             return engine;
         } catch (Throwable t) {
@@ -157,7 +163,7 @@ public class XrcEngine {
     }
 
     // ------------------------------------------------------------------
-    // activation
+    // activation and protocol parameters
     // ------------------------------------------------------------------
 
     public boolean isEnabled() {
@@ -180,9 +186,38 @@ public class XrcEngine {
         return maxPayloadChunks;
     }
 
+    public long getBlockGasLimit() {
+        return PROTOCOL_BLOCK_GAS_LIMIT;
+    }
+
+    public long getBlockGasTarget() {
+        return XrcConstants.BLOCK_GAS_TARGET;
+    }
+
+    public long getBaseFee() {
+        return gasMarket.currentBaseFee();
+    }
+
     /**
-     * Whether contract execution is active at the given main chain height.
+     * Suggested bid for wallets: the current base fee plus a 12.5% margin, but at least 1.
      */
+    public long getSuggestedGasPrice() {
+        long baseFee = getBaseFee();
+        long suggested = baseFee + baseFee / 8;
+        if (baseFee > 0) {
+            suggested = Math.max(suggested, baseFee + 1);
+        }
+        return Math.max(1L, Math.min(XrcConstants.MAX_GAS_PRICE, suggested));
+    }
+
+    public long getLastBlockGasUsed() {
+        return gasMarket.lastBlockGasUsed();
+    }
+
+    public long getGasUsedAt(long height) {
+        return gasMarket.gasUsedAt(height);
+    }
+
     public boolean isActivated(long mainHeight) {
         if (!isEnabled()) {
             return false;
@@ -195,6 +230,48 @@ public class XrcEngine {
         return abort < 0 || mainHeight <= abort;
     }
 
+    /**
+     * Whether a block commits an XRC contract operation.
+     */
+    public boolean isXrcTransaction(Block block) {
+        return block != null && block.getInfo() != null && XrcRemark.parse(block.getInfo().getRemark()) != null;
+    }
+
+    // ------------------------------------------------------------------
+    // main block gas accounting
+    // ------------------------------------------------------------------
+
+    /**
+     * Creates the gas context of a main block before its transactions are applied.
+     */
+    public XrcBlockContext beginBlock(Block mainBlock) {
+        long height = mainBlock.getInfo().getHeight();
+        return new XrcBlockContext(height, gasMarket.baseFeeAt(height), PROTOCOL_BLOCK_GAS_LIMIT,
+                coinbase(mainBlock));
+    }
+
+    /**
+     * Persists the aggregate gas usage of a main block and derives the base fee for the next one.
+     */
+    public void finishBlock(XrcBlockContext context) {
+        if (context == null) {
+            return;
+        }
+        gasMarket.commitBlock(context);
+        log.debug("XRC block {} gasUsed={}, nextBaseFee={}", context.getHeight(), context.getGasUsed(),
+                gasMarket.currentBaseFee());
+    }
+
+    /**
+     * Restores the base fee of the parent block after a main-chain reorganization.
+     */
+    public void unwindBlock(Block mainBlock) {
+        long height = mainBlock.getInfo().getHeight();
+        if (isActivated(height)) {
+            gasMarket.unwindBlock(height);
+        }
+    }
+
     // ------------------------------------------------------------------
     // execution
     // ------------------------------------------------------------------
@@ -204,27 +281,28 @@ public class XrcEngine {
      *
      * @param txBlock   the transaction block being applied by the main chain
      * @param mainBlock the main block that references (transitively) the transaction
+     * @param context   per-main-block gas context, {@code null} for read-only calls
      * @return the execution result, or {@code null} when the block is not an XRC transaction or
      *         XRC is not active at that height
      */
-    public XrcExecutionResult apply(Block txBlock, Block mainBlock) {
+    public XrcExecutionResult apply(Block txBlock, Block mainBlock, XrcBlockContext context) {
         if (!isActivated(mainBlock.getInfo().getHeight())) {
             return null;
         }
-        byte[] remarkBytes = txBlock.getInfo() == null ? null : txBlock.getInfo().getRemark();
-        XrcRemark remark = XrcRemark.parse(remarkBytes);
+        XrcRemark remark = XrcRemark.parse(txBlock.getInfo() == null ? null : txBlock.getInfo().getRemark());
         if (remark == null) {
             return null;
         }
         try {
-            return execute(txBlock, mainBlock, remark);
+            return execute(txBlock, mainBlock, remark, context);
         } catch (Throwable t) {
             log.error("XRC execution failed for tx {}", txBlock.getHashLow().toHexString(), t);
             return XrcExecutionResult.failed("internal error: " + t.getMessage(), null);
         }
     }
 
-    private XrcExecutionResult execute(Block txBlock, Block mainBlock, XrcRemark remark) {
+    private XrcExecutionResult execute(Block txBlock, Block mainBlock, XrcRemark remark,
+                                       XrcBlockContext context) {
         byte[] txHash = txBlock.getHashLow().toArray();
         byte[] blockHash = mainBlock.getHashLow().toArray();
         long height = mainBlock.getInfo().getHeight();
@@ -240,7 +318,8 @@ public class XrcEngine {
             sender20 = BasicUtils.hash2byte(inputs.get(0).getAddress());
             txNonce = txBlock.getTxNonceField().getTransactionNonce().toLong();
         } catch (Throwable t) {
-            return failEarly(txHash, blockHash, height, remark, new byte[20], "malformed transaction: " + t.getMessage());
+            return failEarly(txHash, blockHash, height, remark, new byte[20],
+                    "malformed transaction: " + t.getMessage());
         }
 
         XrcEnvelope envelope;
@@ -248,7 +327,7 @@ public class XrcEngine {
             if (remark.getChunkCount() <= 0 || remark.getChunkCount() > PROTOCOL_MAX_PAYLOAD_CHUNKS) {
                 throw new XrcValidationException("invalid payload chunk count: " + remark.getChunkCount());
             }
-            byte[] payload = XrcPayload.reassemble(txBlock, hash -> lookupRawBlock(hash), remark);
+            byte[] payload = XrcPayload.reassemble(txBlock, this::lookupRawBlock, remark);
             envelope = XrcEnvelope.decode(payload);
             if (envelope.getOp() != remark.getOp()) {
                 throw new XrcValidationException("remark operation does not match envelope");
@@ -258,34 +337,48 @@ public class XrcEngine {
             }
             envelope.validate(chainId, PROTOCOL_MAX_GAS_LIMIT);
             envelope.validateAgainst(txNonce, sender20);
+            if (context != null) {
+                envelope.validateGasPrice(context.getBaseFee());
+                if (!context.canFit(envelope.getGasLimit())) {
+                    return failLate(envelope, txHash, blockHash, height, true,
+                            "block gas limit exceeded: used " + context.getGasUsed() + " of "
+                                    + context.getGasLimit());
+                }
+            }
         } catch (Throwable t) {
             return failEarly(txHash, blockHash, height, remark, sender20.toArray(), t.getMessage());
         }
 
-        return runEnvelope(envelope, txHash, blockHash, height, mainBlock, true);
+        return runEnvelope(envelope, remark.getChunkCount(), txHash, blockHash, height, mainBlock,
+                true, context, false);
     }
 
     /**
      * Executes an envelope with the current state. When {@code persist} is {@code false} the call
-     * is read-only (RPC {@code xdag_callContract}).
+     * is read-only (RPC {@code xdag_callContract}) and no fee is charged.
      */
-    private XrcExecutionResult runEnvelope(XrcEnvelope envelope, byte[] txHash, byte[] blockHash, long height,
-                                           Block mainBlock, boolean persist) {
-        Bytes coinbase20 = coinbase(mainBlock);
-        XrcBlockEnv blockEnv = new XrcBlockEnv(mainBlock, coinbase20, PROTOCOL_MAX_GAS_LIMIT);
+    private XrcExecutionResult runEnvelope(XrcEnvelope envelope, int chunkCount, byte[] txHash,
+                                           byte[] blockHash, long height, Block mainBlock, boolean persist,
+                                           XrcBlockContext context, boolean readOnly) {
+        Bytes coinbase = context == null ? coinbase(mainBlock) : context.getCoinbase();
+        XrcBlockEnv blockEnv = new XrcBlockEnv(mainBlock, coinbase, PROTOCOL_BLOCK_GAS_LIMIT);
         XrcBlockEnv.XrcBlockStore blockStoreAdapter =
-                new XrcBlockEnv.XrcBlockStore(number -> blockHashByNumber(number));
+                new XrcBlockEnv.XrcBlockStore(this::blockHashByNumber);
         XrcRepository repository = new XrcRepository(contractStore, ledger, envelope.getSender(), envelope.getNonce());
 
-        TransactionExecutor executor = new TransactionExecutor(new XrcTransaction(envelope), blockEnv, repository,
-                blockStoreAdapter, evmSpec, new ProgramInvokeFactoryImpl(), 0);
+        long gasPrice = readOnly ? 0L : envelope.getGasPrice();
+        XrcTransaction transaction = new XrcTransaction(envelope, gasPrice, chunkCount);
+        long gasUsedInBlock = context == null ? 0L : context.getGasUsed();
+        TransactionExecutor executor = new TransactionExecutor(transaction, blockEnv, repository,
+                blockStoreAdapter, evmSpec, new ProgramInvokeFactoryImpl(), gasUsedInBlock);
 
         TransactionReceipt evmReceipt;
         try {
             evmReceipt = executor.run();
         } catch (Throwable t) {
             log.warn("XRC transaction {} failed: {}", Bytes32.wrap(txHash).toHexString(), t.toString());
-            return failLate(envelope, txHash, blockHash, height, persist, "execution error: " + t.getMessage());
+            return failLate(envelope, txHash, blockHash, height, persist,
+                    "execution error: " + t.getMessage());
         }
         if (evmReceipt == null) {
             return failLate(envelope, txHash, blockHash, height, persist,
@@ -293,45 +386,83 @@ public class XrcEngine {
         }
 
         boolean success = evmReceipt.isSuccess();
+        long gasUsed = evmReceipt.getGasUsed();
+        long feePaid;
+        try {
+            feePaid = Math.multiplyExact(gasUsed, gasPrice);
+        } catch (ArithmeticException e) {
+            return failLate(envelope, txHash, blockHash, height, persist, "gas fee overflow");
+        }
+        if (persist && context != null) {
+            try {
+                context.addGasUsed(gasUsed);
+            } catch (IllegalStateException e) {
+                return failLate(envelope, txHash, blockHash, height, persist, e.getMessage());
+            }
+        }
+
         Bytes contract = envelope.getOp() == XrcOp.CREATE
                 ? Bytes.wrap(HashUtils.calcNewAddress(envelope.getSender().toArray(), envelope.getNonce()))
                 : envelope.getTo();
         String error = "";
         if (!success) {
-            error = evmReceipt.getReturnData().isEmpty() && evmReceipt.getLogs().isEmpty()
-                    ? "execution reverted"
-                    : "execution failed";
+            if (gasUsed >= envelope.getGasLimit()) {
+                error = "out of gas";
+            } else {
+                error = evmReceipt.getReturnData().isEmpty() && evmReceipt.getLogs().isEmpty()
+                        ? "execution reverted"
+                        : "execution failed";
+            }
         }
-        List<XrcLog> logs = XrcExecutionResult.toXrcLogs(evmReceipt.getLogs());
+        List<XrcLog> logs = success ? XrcExecutionResult.toXrcLogs(evmReceipt.getLogs()) : new ArrayList<>();
         XrcReceipt receipt = new XrcReceipt(txHash, blockHash, height,
                 envelope.getSender().toArray(), contract.toArray(), envelope.getOp(), success,
-                evmReceipt.getGasUsed(), envelope.getValue(), evmReceipt.getReturnData(), logs, error);
+                gasUsed, gasPrice, feePaid, envelope.getValue(), evmReceipt.getReturnData(), logs, error);
 
         if (persist) {
             if (success) {
                 try {
-                    persistTransaction(txHash, blockHash, height, repository, envelope, logs, receipt);
+                    if (feePaid > 0) {
+                        repository.addBalance(coinbase, BigInteger.valueOf(feePaid));
+                    }
+                    persistTransaction(txHash, blockHash, height, repository, receipt);
                 } catch (Throwable t) {
                     log.error("Failed to persist XRC state for tx {}", Bytes32.wrap(txHash).toHexString(), t);
-                    // the in-memory journal has already been reverted by persistTransaction on failure
                     storeReceipt(receipt);
-                    return new XrcExecutionResult(false, evmReceipt.getGasUsed(), evmReceipt.getReturnData(),
+                    return new XrcExecutionResult(false, gasUsed, evmReceipt.getReturnData(),
                             contract, "state commit failed: " + t.getMessage(), receipt);
                 }
             } else {
-                storeReceipt(receipt);
+                settleGas(envelope, txHash, blockHash, height, coinbase, gasUsed, gasPrice, feePaid, receipt);
             }
         }
-        return new XrcExecutionResult(success, evmReceipt.getGasUsed(), evmReceipt.getReturnData(), contract,
-                error, receipt);
+        return new XrcExecutionResult(success, gasUsed, evmReceipt.getReturnData(), contract, error, receipt);
+    }
+
+    /**
+     * Applies the gas payment of a failed execution. Contract state and value transfers are
+     * discarded, but the consumed gas is still paid to the miner (Ethereum semantics).
+     */
+    private void settleGas(XrcEnvelope envelope, byte[] txHash, byte[] blockHash, long height,
+                           Bytes coinbase, long gasUsed, long gasPrice, long feePaid, XrcReceipt receipt) {
+        if (feePaid <= 0) {
+            storeReceipt(receipt);
+            return;
+        }
+        XrcRepository settlement = new XrcRepository(contractStore, ledger, envelope.getSender(),
+                envelope.getNonce());
+        settlement.addBalance(envelope.getSender(), BigInteger.valueOf(-feePaid));
+        if (!isZeroAddress(coinbase)) {
+            settlement.addBalance(coinbase, BigInteger.valueOf(feePaid));
+        }
+        persistTransaction(txHash, blockHash, height, settlement, receipt);
     }
 
     private XrcExecutionResult failEarly(byte[] txHash, byte[] blockHash, long height, XrcRemark remark,
                                          byte[] sender20, String error) {
-        Bytes contract = remark.getOp() == XrcOp.CREATE ? Bytes.EMPTY
-                : Bytes.wrap(new byte[20]);
+        Bytes contract = remark.getOp() == XrcOp.CREATE ? Bytes.EMPTY : Bytes.wrap(new byte[20]);
         XrcReceipt receipt = new XrcReceipt(txHash, blockHash, height, sender20, contract.toArray(),
-                remark.getOp(), false, 0, 0, Bytes.EMPTY, new ArrayList<>(), error);
+                remark.getOp(), false, 0, 0, 0, 0, Bytes.EMPTY, new ArrayList<>(), error);
         storeReceipt(receipt);
         return new XrcExecutionResult(false, 0, Bytes.EMPTY, contract, error, receipt);
     }
@@ -342,8 +473,8 @@ public class XrcEngine {
                 ? Bytes.wrap(HashUtils.calcNewAddress(envelope.getSender().toArray(), envelope.getNonce()))
                 : envelope.getTo();
         XrcReceipt receipt = new XrcReceipt(txHash, blockHash, height, envelope.getSender().toArray(),
-                contract.toArray(), envelope.getOp(), false, 0, envelope.getValue(), Bytes.EMPTY,
-                new ArrayList<>(), error);
+                contract.toArray(), envelope.getOp(), false, 0, envelope.getGasPrice(), 0,
+                envelope.getValue(), Bytes.EMPTY, new ArrayList<>(), error);
         if (persist) {
             storeReceipt(receipt);
         }
@@ -355,11 +486,7 @@ public class XrcEngine {
         if (blockchain != null) {
             return blockchain.getBlockByHash(hash, true);
         }
-        if (blockStore == null) {
-            return null;
-        }
-        Block block = blockStore.getBlockByHash(hash, true);
-        return block;
+        return blockStore == null ? null : blockStore.getBlockByHash(hash, true);
     }
 
     private Bytes32 blockHashByNumber(long number) {
@@ -376,11 +503,20 @@ public class XrcEngine {
     }
 
     private Bytes coinbase(Block mainBlock) {
-        Address coinbase = mainBlock.getCoinBase();
+        Address coinbase = mainBlock == null ? null : mainBlock.getCoinBase();
         if (coinbase == null) {
             return Bytes.wrap(new byte[20]);
         }
         return BasicUtils.hash2byte(coinbase.getAddress());
+    }
+
+    private static boolean isZeroAddress(Bytes address) {
+        for (byte b : address.toArray()) {
+            if (b != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // ------------------------------------------------------------------
@@ -388,7 +524,7 @@ public class XrcEngine {
     // ------------------------------------------------------------------
 
     private void persistTransaction(byte[] txHash, byte[] blockHash, long height, XrcRepository repository,
-                                    XrcEnvelope envelope, List<XrcLog> logs, XrcReceipt receipt) {
+                                    XrcReceipt receipt) {
         Map<byte[], byte[]> puts = new LinkedHashMap<>();
         List<byte[]> deletes = new ArrayList<>();
         List<XrcJournal.Entry> journal = new ArrayList<>();
@@ -407,7 +543,6 @@ public class XrcEngine {
                     journal.add(XrcJournal.Entry.state(accountKey, oldAccount));
                     deletes.add(accountKey);
                 }
-                // purge every persisted storage slot of the account
                 for (org.apache.commons.lang3.tuple.Pair<byte[], byte[]> row
                         : contractStore.prefix(XrcContractStore.storagePrefix(address))) {
                     journal.add(XrcJournal.Entry.state(row.getKey(), row.getValue()));
@@ -438,7 +573,7 @@ public class XrcEngine {
             }
         }
 
-        // 3. balances
+        // 3. balances (gas fee, miner reward, value transfers)
         Map<Bytes, BigInteger> balanceUpdates = new LinkedHashMap<>();
         for (Map.Entry<Bytes, BigInteger> entry : repository.getBalanceDeltas().entrySet()) {
             BigInteger delta = entry.getValue();
@@ -460,22 +595,16 @@ public class XrcEngine {
 
         byte[] oldDigest = getStateDigest().toArray();
         if (journal.isEmpty()) {
-            // nothing changed (for example a read-only call); only record the receipt
             storeReceipt(receipt);
             return;
         }
         byte[] newDigest = computeDigest(oldDigest, txHash, puts, deletes);
         XrcJournal journalRecord = new XrcJournal(txHash, blockHash, height, oldDigest, newDigest, journal);
-        // 1. write the undo journal first; a crash from here on is recoverable from the pre-images
         contractStore.put(XrcContractStore.journalKey(Bytes.wrap(txHash)), journalRecord.serialize());
 
-        // 2. apply ledger balance deltas. They live in the ADDRESS database and are therefore not
-        // part of the contract-state WriteBatch below; the recovery scan reverts them through the
-        // journal when the state batch was not committed.
         try {
-            balanceUpdates.forEach((address, balance) -> ledger.setBalance(address, balance));
+            balanceUpdates.forEach(ledger::setBalance);
 
-            // 3. commit contract state, digest, height, last-journal marker and receipt together
             puts.put(XrcContractStore.metaKey(XrcContractStore.META_STATE_DIGEST), newDigest);
             puts.put(XrcContractStore.metaKey(XrcContractStore.META_LAST_HEIGHT), longToBytes(height));
             puts.put(XrcContractStore.metaKey(XrcContractStore.META_LAST_JOURNAL), txHash);
@@ -494,11 +623,6 @@ public class XrcEngine {
         contractStore.put(XrcContractStore.receiptKey(Bytes.wrap(receipt.getTxHash())), receipt.serialize());
     }
 
-    /**
-     * Reverts the contract state changes of a transaction. Safe to call for transactions that were
-     * never executed (pre-activation or failed formatting); in that case only a stale receipt is
-     * removed.
-     */
     public void revert(Block txBlock) {
         if (contractStore == null) {
             return;
@@ -558,10 +682,6 @@ public class XrcEngine {
         contractStore.putMeta(XrcContractStore.META_STATE_DIGEST, journal.getOldDigest());
     }
 
-    /**
-     * Removes journals that were written but never applied (crash between journal write and state
-     * write) and keeps journals that are still needed for re-organization.
-     */
     public void recoverPendingJournals() {
         try {
             byte[] digest = contractStore.getMeta(XrcContractStore.META_STATE_DIGEST);
@@ -575,24 +695,18 @@ public class XrcEngine {
                     continue;
                 }
                 if (lastJournal != null && Arrays.equals(lastJournal, journal.getTxHash())) {
-                    // the state batch (including the last-journal marker) was committed
                     continue;
                 }
                 if (digest != null && Arrays.equals(journal.getNewDigest(), digest)) {
-                    // committed, only the marker was lost
                     contractStore.putMeta(XrcContractStore.META_LAST_JOURNAL, journal.getTxHash());
                     continue;
                 }
                 if (digest == null || Arrays.equals(journal.getOldDigest(), digest)) {
-                    // the state batch was never committed: roll the (possibly partially written)
-                    // balances back to the pre-images and drop the journal
                     log.warn("Rolling back uncommitted XRC journal {}",
                             Bytes32.wrap(journal.getTxHash()).toHexString());
                     applyUndo(journal);
                     contractStore.delete(row.getKey());
-                    continue;
                 }
-                // historical journal, still required for a future re-organization
             }
         } catch (Throwable t) {
             log.error("Failed to recover pending XRC journals", t);
@@ -686,7 +800,8 @@ public class XrcEngine {
     }
 
     /**
-     * Read-only contract call (`eth_call` equivalent). No state is persisted.
+     * Read-only contract call (`eth_call` equivalent). No state is persisted and no fee is
+     * charged, so the sender balance only matters for a non-zero call value.
      */
     public XrcExecutionResult call(Bytes from20, Bytes to20, Bytes data, long gas, long value, boolean create) {
         Block head = currentHead();
@@ -698,18 +813,21 @@ public class XrcEngine {
             return XrcExecutionResult.failed("sender must be 20 bytes", null);
         }
         long nonce = Math.max(1, ledger.getNonce(sender) + 1);
-        long gasLimit = Math.max(XrcConstants.MIN_GAS_LIMIT,
-                Math.min(gas <= 0 ? PROTOCOL_MAX_GAS_LIMIT : gas, PROTOCOL_MAX_GAS_LIMIT));
+        long gasLimit = gas <= 0 ? PROTOCOL_MAX_GAS_LIMIT : Math.min(gas, PROTOCOL_MAX_GAS_LIMIT);
         XrcEnvelope envelope;
         try {
+            long price = Math.max(1L, getBaseFee());
             envelope = create
-                    ? XrcEnvelope.create(XrcOp.CREATE, chainId, nonce, gasLimit, value, sender, Bytes.EMPTY, data)
-                    : XrcEnvelope.create(XrcOp.CALL, chainId, nonce, gasLimit, value, sender, to20, data);
+                    ? XrcEnvelope.create(XrcOp.CREATE, chainId, nonce, gasLimit, price, value, sender,
+                            Bytes.EMPTY, data)
+                    : XrcEnvelope.create(XrcOp.CALL, chainId, nonce, gasLimit, price, value, sender, to20, data);
             envelope.validate(chainId, PROTOCOL_MAX_GAS_LIMIT);
         } catch (Throwable t) {
             return XrcExecutionResult.failed(t.getMessage(), null);
         }
-        return runEnvelope(envelope, new byte[32], head.getHashLow().toArray(), head.getInfo().getHeight(), head, false);
+        int chunkCount = XrcPayload.chunkCount(envelope);
+        return runEnvelope(envelope, chunkCount, new byte[32], head.getHashLow().toArray(),
+                head.getInfo().getHeight(), head, false, null, true);
     }
 
     private Block currentHead() {
@@ -726,12 +844,37 @@ public class XrcEngine {
         return blocks == null || blocks.isEmpty() ? null : blocks.get(0);
     }
 
-    /** Exact native-unit string used by RPC responses. */
+    /**
+     * Best effort gas bid of a transaction, used as the miner ordering key of the orphan pool.
+     * The value is the maximum gas cost converted to nano XDAG; it never affects consensus.
+     */
+    public XAmount gasBid(Block txBlock) {
+        try {
+            XrcRemark remark = XrcRemark.parse(txBlock.getInfo().getRemark());
+            if (remark == null) {
+                return XAmount.ZERO;
+            }
+            XrcEnvelope envelope = XrcEnvelope.decode(
+                    XrcPayload.reassemble(txBlock, this::lookupRawBlock, remark));
+            BigInteger nativeCost = envelope.getMaxGasCost();
+            BigInteger nano = nativeCost.multiply(BigInteger.valueOf(1_000_000_000L))
+                    .divide(BigInteger.valueOf(1L << 32));
+            if (nano.signum() == 0) {
+                nano = BigInteger.ONE;
+            }
+            if (nano.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
+                return XAmount.of(Long.MAX_VALUE);
+            }
+            return XAmount.of(nano.longValueExact());
+        } catch (Throwable t) {
+            return XAmount.ZERO;
+        }
+    }
+
     public static String formatNative(BigInteger value) {
         return value.toString();
     }
 
-    /** Parses a native-unit amount. */
     public static BigInteger parseNative(String value) {
         if (value == null || value.isBlank()) {
             return BigInteger.ZERO;
@@ -753,6 +896,11 @@ public class XrcEngine {
         status.put("maxPayloadChunks", maxPayloadChunks);
         status.put("protocolMaxGasLimit", PROTOCOL_MAX_GAS_LIMIT);
         status.put("protocolMaxPayloadChunks", PROTOCOL_MAX_PAYLOAD_CHUNKS);
+        status.put("blockGasLimit", PROTOCOL_BLOCK_GAS_LIMIT);
+        status.put("blockGasTarget", XrcConstants.BLOCK_GAS_TARGET);
+        status.put("baseFee", getBaseFee());
+        status.put("suggestedGasPrice", getSuggestedGasPrice());
+        status.put("lastBlockGasUsed", getLastBlockGasUsed());
         status.put("maxPayloadBytes", maxPayloadChunks * XrcConstants.CHUNK_BYTES);
         status.put("lastAppliedHeight", getLastAppliedHeight());
         status.put("stateDigest", getStateDigest().toHexString());
@@ -760,7 +908,6 @@ public class XrcEngine {
         return status;
     }
 
-    /** Exposes the store for tests and tooling. */
     public XrcContractStore getContractStore() {
         return contractStore;
     }
@@ -768,5 +915,4 @@ public class XrcEngine {
     public XrcLedger getLedger() {
         return ledger;
     }
-
 }

@@ -35,13 +35,34 @@ import java.math.BigInteger;
 public class XrcTransaction implements Transaction {
 
     private final XrcEnvelope envelope;
+    private final long effectiveGasPrice;
+    private final int payloadChunks;
 
     public XrcTransaction(XrcEnvelope envelope) {
+        this(envelope, envelope.getGasPrice(), 0);
+    }
+
+    public XrcTransaction(XrcEnvelope envelope, int payloadChunks) {
+        this(envelope, envelope.getGasPrice(), payloadChunks);
+    }
+
+    /**
+     * @param effectiveGasPrice price used for EVM gas accounting; read-only calls pass zero so
+     *                          that they do not require the sender to hold gas funds
+     * @param payloadChunks     number of payload blocks of the transaction
+     */
+    public XrcTransaction(XrcEnvelope envelope, long effectiveGasPrice, int payloadChunks) {
         this.envelope = envelope;
+        this.effectiveGasPrice = effectiveGasPrice;
+        this.payloadChunks = payloadChunks;
     }
 
     public XrcEnvelope getEnvelope() {
         return envelope;
+    }
+
+    public int getPayloadChunks() {
+        return payloadChunks;
     }
 
     @Override
@@ -81,6 +102,6 @@ public class XrcTransaction implements Transaction {
 
     @Override
     public BigInteger getGasPrice() {
-        return BigInteger.ZERO;
+        return BigInteger.valueOf(effectiveGasPrice);
     }
 }

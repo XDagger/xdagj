@@ -68,7 +68,8 @@ public class JsonRequestHandler implements JsonRpcRequestHandler {
             "xdag_getXrcReceipt",
             "xdag_estimateContractGas",
             "xdag_personal_deployContract",
-            "xdag_personal_callContract"
+            "xdag_personal_callContract",
+            "xdag_gasPrice"
     );
 
     private final XdagApi xdagApi;
@@ -242,7 +243,8 @@ public class JsonRequestHandler implements JsonRpcRequestHandler {
                     yield xdagApi.xdag_personal_deployContract(params[0].toString(),
                             params.length > 1 && params[1] != null ? params[1].toString() : "",
                             params.length > 2 && params[2] != null ? params[2].toString() : "0",
-                            params.length > 3 && params[3] != null ? params[3].toString() : "");
+                            params.length > 3 && params[3] != null ? params[3].toString() : "0",
+                            params.length > 4 && params[4] != null ? params[4].toString() : "");
                 }
                 case "xdag_personal_callContract" -> {
                     if (params == null || params.length < 2 || params[0] == null) {
@@ -252,8 +254,10 @@ public class JsonRequestHandler implements JsonRpcRequestHandler {
                             params.length > 1 && params[1] != null ? params[1].toString() : "",
                             params.length > 2 && params[2] != null ? params[2].toString() : "",
                             params.length > 3 && params[3] != null ? params[3].toString() : "0",
-                            params.length > 4 && params[4] != null ? params[4].toString() : "");
+                            params.length > 4 && params[4] != null ? params[4].toString() : "0",
+                            params.length > 5 && params[5] != null ? params[5].toString() : "");
                 }
+                case "xdag_gasPrice" -> xdagApi.xdag_gasPrice();
                 case "xdag_estimateContractGas" -> {
                     if (params == null || params.length < 2 || params[1] == null
                             || params[1].toString().trim().isEmpty()) {

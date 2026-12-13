@@ -594,7 +594,7 @@ public class Commands {
                 block.getInfo().getRef() == null ? XAmount.ZERO.toDecimal(9, XUnit.XDAG).toPlainString() :  kernel.getBlockStore().getBlockInfoByHash(block.getHashLow()).getFee().toDecimal(9, XUnit.XDAG).toPlainString()
 //                        (getStateByFlags(block.getInfo().getFlags()).equals(MAIN.getDesc()) ? kernel.getBlockStore().getBlockInfoByHash(block.getHashLow()).getFee().toDecimal(9, XUnit.XDAG).toPlainString() :
 //                                (block.getInputs().isEmpty() ? XAmount.ZERO.toDecimal(9, XUnit.XDAG).toPlainString() :
-//                                        MIN_GAS.multiply(block.getOutputs().size()).toDecimal(9, XUnit.XDAG).toPlainString()))
+//                                        LEGACY_TRANSFER_FEE.multiply(block.getOutputs().size()).toDecimal(9, XUnit.XDAG).toPlainString()))
         )
                 + "\n"
                 + (inputs == null ? "" : inputs.toString()) + (outputs == null ? "" : outputs.toString())
@@ -889,25 +889,30 @@ public class Commands {
     }
 
     /**
-     * Deploys a contract with the default wallet key. Gas is a compute budget, the XDAG block
-     * fee is charged by the ledger.
+     * Deploys a contract with the default wallet key. The consumed gas is paid to the miner at
+     * the supplied gas price; no ledger fee is charged for contract transactions.
      */
-    public String xrcDeploy(String initCodeHex, long gasLimit, long value) throws AddressFormatException {
+    public String xrcDeploy(String initCodeHex, long gasLimit, long gasPrice, long value) throws AddressFormatException {
         XrcEngine engine = requireXrcEngine();
+        if (gasPrice <= 0) {
+            gasPrice = engine.getSuggestedGasPrice();
+        }
         ECKeyPair key = kernel.getWallet().getDefKey();
         byte[] sender = toBytesAddress(key).toArray();
         UInt64 nonce = kernel.getAddressStore().getTxQuantity(sender).add(UInt64.ONE);
         try {
             XrcService service = new XrcService(kernel);
-            XrcService.Submission submission = service.deploy(key, nonce, gasLimit, value,
-                    parseHex(initCodeHex).toArray(), XAmount.ZERO);
+            XrcService.Submission submission = service.deploy(key, nonce, gasLimit, gasPrice, value,
+                    parseHex(initCodeHex).toArray());
             if (!service.submit(submission)) {
                 return "deployment transaction was rejected";
             }
             return "deployment submitted\n  tx      : " + hash2Address(submission.getTransactionBlock().getHashLow())
                     + "\n  txHash  : " + submission.getTransactionBlock().getHashLow().toHexString()
                     + "\n  contract: " + Base58.encodeCheck(submission.getContractAddress())
-                    + "\n  nonce   : " + nonce + "\n  gasLimit: " + gasLimit;
+                    + "\n  nonce   : " + nonce + "\n  gasLimit: " + gasLimit
+                    + "\n  gasPrice: " + gasPrice + " (native units per gas)"
+                    + "\n  maxCost : " + submission.getMaxGasCost() + " native units";
         } catch (io.xdag.xrc.XrcValidationException e) {
             return "invalid contract transaction: " + e.getMessage();
         }
@@ -916,8 +921,12 @@ public class Commands {
     /**
      * Calls a contract with the default wallet key.
      */
-    public String xrcCall(String address, String dataHex, long gasLimit, long value) throws AddressFormatException {
-        requireXrcEngine();
+    public String xrcCall(String address, String dataHex, long gasLimit, long gasPrice, long value)
+            throws AddressFormatException {
+        XrcEngine engine = requireXrcEngine();
+        if (gasPrice <= 0) {
+            gasPrice = engine.getSuggestedGasPrice();
+        }
         ECKeyPair key = kernel.getWallet().getDefKey();
         byte[] sender = toBytesAddress(key).toArray();
         UInt64 nonce = kernel.getAddressStore().getTxQuantity(sender).add(UInt64.ONE);
@@ -926,14 +935,16 @@ public class Commands {
             XrcService service = new XrcService(kernel);
             XrcService.Submission submission = service.call(key, nonce, contract,
                     dataHex == null || dataHex.isBlank() ? new byte[0] : parseHex(dataHex).toArray(),
-                    gasLimit, value, XAmount.ZERO);
+                    gasLimit, gasPrice, value);
             if (!service.submit(submission)) {
                 return "contract call transaction was rejected";
             }
             return "contract call submitted\n  tx     : " + hash2Address(submission.getTransactionBlock().getHashLow())
                     + "\n  txHash : " + submission.getTransactionBlock().getHashLow().toHexString()
-                    + "\n  to     : " + Base58.encodeCheck(contract)
-                    + "\n  nonce  : " + nonce;
+                    + "\n  to       : " + Base58.encodeCheck(contract)
+                    + "\n  nonce    : " + nonce
+                    + "\n  gasPrice : " + gasPrice + " (native units per gas)"
+                    + "\n  maxCost  : " + submission.getMaxGasCost() + " native units";
         } catch (io.xdag.xrc.XrcValidationException e) {
             return "invalid contract transaction: " + e.getMessage();
         }
@@ -955,6 +966,8 @@ public class Commands {
         sb.append("  op        : ").append(receipt.getOp()).append("\n");
         sb.append("  success   : ").append(receipt.isSuccess()).append("\n");
         sb.append("  gasUsed   : ").append(receipt.getGasUsed()).append("\n");
+        sb.append("  gasPrice  : ").append(receipt.getGasPrice()).append(" native/gas\n");
+        sb.append("  feePaid   : ").append(receipt.getFeePaid()).append(" native units\n");
         sb.append("  contract  : ").append(Base58.encodeCheck(receipt.getContract())).append("\n");
         sb.append("  returnData: ").append(receipt.getReturnData().toHexString()).append("\n");
         if (!receipt.getError().isEmpty()) {

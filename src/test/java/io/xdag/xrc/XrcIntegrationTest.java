@@ -49,6 +49,7 @@ import io.xdag.db.rocksdb.RocksdbFactory;
 import io.xdag.utils.XdagTime;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.bytes.MutableBytes32;
 import org.apache.tuweni.units.bigints.UInt64;
 import org.junit.After;
 import org.junit.Before;
@@ -71,6 +72,7 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * End to end tests: build an XRC transaction, connect the payload and transaction blocks to a
@@ -108,6 +110,7 @@ public class XrcIntegrationTest {
     private Bytes sender20;
     private long nextTimestamp;
     private Block lastMain;
+    private Bytes miner20;
 
     @Before
     public void setUp() throws Exception {
@@ -152,9 +155,15 @@ public class XrcIntegrationTest {
         blockchain = new BlockchainImpl(kernel);
         kernel.setBlockchain(blockchain);
         blockchain.stopCheckMain();
+        // Keep the test chain deterministic: only the main blocks created by the test helper
+        // are applied, payload/transaction blocks must not be promoted automatically.
+        blockchain.getXdagTopStatus().setTopDiff(BigInteger.valueOf(Long.MAX_VALUE));
 
         service = new XrcService(kernel);
         sender20 = AddressUtils.toBytesAddress(key.getPublicKey());
+        org.apache.tuweni.bytes.MutableBytes miner = org.apache.tuweni.bytes.MutableBytes.create(20);
+        miner.fill((byte) 0x55);
+        miner20 = miner;
         // fund the sender with 1000 XDAG (native ledger units)
         addressStore.setBalanceRaw(sender20.toArray(), UInt64.valueOf(1000L << 32));
         nextTimestamp = XdagTime.getCurrentTimestamp();
@@ -246,7 +255,11 @@ public class XrcIntegrationTest {
         assertNotNull(receipt);
         assertFalse(receipt.isSuccess());
         assertFalse(receipt.getError().isEmpty());
-        assertEquals(digestBefore, engine.getStateDigest());
+        // gas is still charged on revert, so the balance digest advances even though the
+        // contract code and storage stay untouched
+        assertTrue(receipt.getFeePaid() > 0);
+        assertEquals(Bytes.fromHexString(REVERT_RUNTIME), engine.getCode(contract));
+        assertNotEquals(digestBefore, engine.getStateDigest());
     }
 
     @Test
@@ -266,7 +279,8 @@ public class XrcIntegrationTest {
         XrcReceipt receipt = engine.getReceipt(call.getTransactionBlock().getHashLow());
         assertNotNull(receipt);
         assertFalse(receipt.isSuccess());
-        assertEquals(digestBefore, engine.getStateDigest());
+        assertTrue(receipt.getFeePaid() > 0);
+        assertNotEquals(digestBefore, engine.getStateDigest());
     }
 
     @Test
@@ -299,6 +313,73 @@ public class XrcIntegrationTest {
         assertEquals(balanceBefore, addressStore.getBalanceRaw(sender20.toArray()));
     }
 
+
+
+    @Test
+    public void testGasFeeIsPaidToTheMiner() throws Exception {
+        BigInteger senderBefore = engine.getLedger().getBalance(sender20);
+        BigInteger minerBefore = engine.getLedger().getBalance(miner20);
+        long gasPrice = 300L;
+
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, gasPrice, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray());
+        connectAndApply(deploy);
+
+        XrcReceipt receipt = engine.getReceipt(deploy.getTransactionBlock().getHashLow());
+        assertNotNull(receipt);
+        assertTrue(receipt.isSuccess());
+        assertEquals(gasPrice, receipt.getGasPrice());
+        assertEquals(receipt.getGasUsed() * gasPrice, receipt.getFeePaid());
+        assertTrue(receipt.getFeePaid() > 0);
+
+        BigInteger fee = BigInteger.valueOf(receipt.getFeePaid());
+        assertEquals(minerBefore.add(fee), engine.getLedger().getBalance(miner20));
+        assertEquals(senderBefore.subtract(fee), engine.getLedger().getBalance(sender20));
+    }
+
+    @Test
+    public void testBaseFeeMovesWithBlockUsageAndIsRestoredOnUnwind() throws Exception {
+        assertEquals(XrcConstants.INITIAL_BASE_FEE, engine.getBaseFee());
+
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 300L, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray());
+        Block main = connectAndApply(deploy);
+
+        long gasUsed = engine.getLastBlockGasUsed();
+        assertTrue(gasUsed > 0);
+        long expected = XrcGasMarket.nextBaseFee(XrcConstants.INITIAL_BASE_FEE, gasUsed);
+        assertEquals(expected, engine.getBaseFee());
+        assertTrue("an under-full block must lower the base fee", expected < XrcConstants.INITIAL_BASE_FEE);
+
+        BigInteger minerAfterApply = engine.getLedger().getBalance(miner20);
+        blockchain.unSetMain(main);
+        assertEquals(XrcConstants.INITIAL_BASE_FEE, engine.getBaseFee());
+        assertEquals(BigInteger.ZERO, engine.getLedger().getBalance(miner20));
+        assertTrue(minerAfterApply.signum() > 0);
+    }
+
+    @Test
+    public void testWalletRejectsGasPriceBelowBaseFee() {
+        try {
+            service.deploy(key, UInt64.ONE, 1_000_000, XrcConstants.INITIAL_BASE_FEE - 1, 0,
+                    Bytes.fromHexString(RETURN42_INIT).toArray());
+            fail("a bid below the base fee must be rejected by the wallet");
+        } catch (XrcValidationException expected) {
+            assertTrue(expected.getMessage().contains("base fee"));
+        }
+    }
+
+    @Test
+    public void testReceiptCarriesGasPriceAndFee() throws Exception {
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 500_000, 250L, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray());
+        connectAndApply(deploy);
+        XrcReceipt receipt = engine.getReceipt(deploy.getTransactionBlock().getHashLow());
+        assertNotNull(receipt);
+        assertEquals(250L, receipt.getGasPrice());
+        assertEquals(receipt.getGasUsed() * 250L, receipt.getFeePaid());
+        assertTrue(receipt.getFeePaid() > 0);
+    }
 
     @Test
     public void testDeployBundledErc20AndQueryIt() throws Exception {
@@ -421,6 +502,9 @@ public class XrcIntegrationTest {
             refs.add(new Address(lastMain.getHashLow(), XDAG_FIELD_OUT, XAmount.ZERO, false));
         }
         refs.add(new Address(tx.getHashLow(), XDAG_FIELD_OUT, XAmount.ZERO, false));
+        MutableBytes32 coinbase = MutableBytes32.create();
+        coinbase.set(8, miner20);
+        refs.add(new Address(coinbase, XdagField.FieldType.XDAG_FIELD_COINBASE, XAmount.ZERO, true));
         Block main = new Block(config, timestamp, null, refs, true, null, null, -1, XAmount.ZERO, null);
         main.signOut(key);
         ImportResult mainResult = blockchain.tryToConnect(main);

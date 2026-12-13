@@ -56,7 +56,7 @@ public class XrcPayloadTest {
         for (int i = 0; i < data.length; i++) {
             data[i] = (byte) (i * 31);
         }
-        return XrcEnvelope.create(XrcOp.CREATE, 0x5846, 1, 2_000_000, 0,
+        return XrcEnvelope.create(XrcOp.CREATE, 0x5846, 1, 2_000_000, 200L, 0,
                 Bytes.wrap(new byte[20]), Bytes.EMPTY, Bytes.wrap(data));
     }
 
@@ -186,7 +186,7 @@ public class XrcPayloadTest {
     public void testDeployEnvelopeFitsWithinBlockBudget() {
         // the bundled ERC20 creation code is ~6.4 KB: it needs 16 chained payload blocks out of 64
         int erc20Size = 6426;
-        XrcEnvelope envelope = XrcEnvelope.create(XrcOp.CREATE, 0x5846, 1, 2_000_000, 0,
+        XrcEnvelope envelope = XrcEnvelope.create(XrcOp.CREATE, 0x5846, 1, 2_000_000, 200L, 0,
                 Bytes.wrap(new byte[20]), Bytes.EMPTY, Bytes.wrap(new byte[erc20Size]));
         int chunks = XrcPayload.chunkCount(envelope);
         assertTrue("expected <= 64 chunks, got " + chunks, chunks <= XrcConstants.MAX_PAYLOAD_CHUNKS);

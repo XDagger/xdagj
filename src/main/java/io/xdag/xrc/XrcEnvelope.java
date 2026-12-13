@@ -50,7 +50,7 @@ import java.util.Arrays;
  *   2      2    chainId
  *   4      8    nonce          (must equal the transaction nonce)
  *   12     8    gasLimit
- *   20     8    gasPrice       (0 in v1)
+ *   20     8    gasPrice       (native units per gas, bid for block space)
  *   28     8    value          (native XDAG ledger units)
  *   36     20   sender
  *   56     20   to             (zero for CREATE)
@@ -89,13 +89,13 @@ public final class XrcEnvelope {
         this.hash = HashUtils.keccak256(Bytes.wrap(encoded));
     }
 
-    public static XrcEnvelope create(XrcOp op, int chainId, long nonce, long gasLimit, long value,
-                                     Bytes sender20, Bytes to20, Bytes data) {
+    public static XrcEnvelope create(XrcOp op, int chainId, long nonce, long gasLimit, long gasPrice,
+                                     long value, Bytes sender20, Bytes to20, Bytes data) {
         if (sender20 == null || sender20.size() != 20) {
             throw new IllegalArgumentException("sender must be 20 bytes");
         }
         Bytes to = to20 == null ? Bytes.EMPTY : to20;
-        return new XrcEnvelope(XrcConstants.VERSION, op, chainId, nonce, gasLimit, XrcConstants.GAS_PRICE,
+        return new XrcEnvelope(XrcConstants.VERSION, op, chainId, nonce, gasLimit, gasPrice,
                 value, sender20, to, data == null ? Bytes.EMPTY : data);
     }
 
@@ -225,11 +225,14 @@ public final class XrcEnvelope {
         if (chainId != expectedChainId) {
             throw new XrcValidationException("wrong chain id: " + chainId + ", expected " + expectedChainId);
         }
-        if (gasPrice != XrcConstants.GAS_PRICE) {
-            throw new XrcValidationException("gas price must be zero in v1: " + gasPrice);
+        if (gasPrice <= 0) {
+            throw new XrcValidationException("gas price must be positive: " + gasPrice);
         }
-        if (gasLimit < XrcConstants.MIN_GAS_LIMIT) {
-            throw new XrcValidationException("gas limit too low: " + gasLimit);
+        if (gasPrice > XrcConstants.MAX_GAS_PRICE) {
+            throw new XrcValidationException("gas price above the protocol maximum: " + gasPrice);
+        }
+        if (gasLimit <= 0) {
+            throw new XrcValidationException("gas limit must be positive: " + gasLimit);
         }
         if (gasLimit > maxGasLimit) {
             throw new XrcValidationException("gas limit too high: " + gasLimit);
@@ -255,6 +258,22 @@ public final class XrcEnvelope {
         if (data.size() + XrcConstants.ENVELOPE_HEADER_BYTES > XrcConstants.MAX_ENVELOPE_BYTES) {
             throw new XrcValidationException("payload too large");
         }
+    }
+
+    /**
+     * Rejects a bid that is below the base fee of the main block that applies the transaction.
+     */
+    public void validateGasPrice(long baseFee) throws XrcValidationException {
+        if (gasPrice < baseFee) {
+            throw new XrcValidationException("gas price " + gasPrice + " is below the base fee " + baseFee);
+        }
+    }
+
+    /**
+     * Maximum amount of native value this transaction can spend on gas (gasLimit * gasPrice).
+     */
+    public BigInteger getMaxGasCost() {
+        return BigInteger.valueOf(gasLimit).multiply(BigInteger.valueOf(gasPrice));
     }
 
     /**
