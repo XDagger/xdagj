@@ -464,13 +464,16 @@ public class Block implements Cloneable {
                 }
             }
         }
-        digest = getSubRawData(getOutsigIndex() - 2);
-        for (PublicKey publicKey : keys) {
-            // TODO: paulochen can this be replaced?
-            byte[] pubkeyBytes = publicKey.toBytes().toArray();
-            hash = HashUtils.doubleSha256(Bytes.wrap(digest, Bytes.wrap(pubkeyBytes)));
-            if (Signer.verify(hash, this.getOutsig(), publicKey)) {
-                res.add(publicKey);
+        Signature outsig = getOutsig();
+        if (outsig != null && getOutsigIndex() >= 2) {
+            digest = getSubRawData(getOutsigIndex() - 2);
+            for (PublicKey publicKey : keys) {
+                // TODO: paulochen can this be replaced?
+                byte[] pubkeyBytes = publicKey.toBytes().toArray();
+                hash = HashUtils.doubleSha256(Bytes.wrap(digest, Bytes.wrap(pubkeyBytes)));
+                if (Signer.verify(hash, outsig, publicKey)) {
+                    res.add(publicKey);
+                }
             }
         }
         return res;

@@ -359,6 +359,17 @@ public class BlockchainImpl implements Blockchain {
                 return acceptPayloadBlock(block);
             }
 
+            // Verify the signatures that do not depend on referenced blocks before a missing
+            // reference can turn this block into a NO_PARENT/GET_BLOCK request. Unsigned junk must
+            // never enter syncMap or amplify a block request.
+            List<PublicKey> verifiedKeys = block.verifiedKeys();
+            if (!canVerifyInputSignatures(block, verifiedKeys)) {
+                result = ImportResult.INVALID_BLOCK;
+                result.setErrorInfo("Block's input signature is invalid");
+                log.debug("Block's input signature is invalid");
+                return result;
+            }
+
             // An XRC remark is a reserved namespace. It must carry a fully valid envelope and
             // payload chain before the zero-ledger-fee path is taken; otherwise it is rejected.
             boolean xrcTransaction = false;
@@ -511,8 +522,9 @@ public class BlockchainImpl implements Blockchain {
                 }
             }
 
-            // Validate block inputs
-            if (!canUseInput(block)) {
+            // Validate block inputs (signatures that need the referenced blocks are checked now
+            // that those blocks exist).
+            if (!canUseInput(block, verifiedKeys)) {
                 result = ImportResult.INVALID_BLOCK;
                 result.setHashlow(block.getHashLow());
                 result.setErrorInfo("Block's input can't be used");
@@ -2031,7 +2043,31 @@ public class BlockchainImpl implements Blockchain {
     }
 
     public boolean canUseInput(Block block) {
-        List<PublicKey> keys = block.verifiedKeys();
+        return canUseInput(block, block.verifiedKeys());
+    }
+
+    /**
+     * Signature checks that do not need referenced blocks: every address input must be covered by
+     * one of the block's verified public keys. Non-address inputs are verified later, once their
+     * referenced output blocks are available.
+     */
+    public boolean canVerifyInputSignatures(Block block, List<PublicKey> keys) {
+        List<Address> inputs = block.getInputs();
+        if (inputs == null || inputs.isEmpty()) {
+            return true;
+        }
+        if (keys.isEmpty()) {
+            return false;
+        }
+        for (Address in : inputs) {
+            if (in.isAddress && !verifyBlockSignature(in, keys)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean canUseInput(Block block, List<PublicKey> keys) {
         List<Address> inputs = block.getInputs();
         if (inputs == null || inputs.isEmpty()) {
             return true;

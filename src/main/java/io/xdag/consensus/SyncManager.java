@@ -28,7 +28,6 @@ import com.google.common.collect.Queues;
 import io.xdag.Kernel;
 import io.xdag.config.*;
 import io.xdag.core.*;
-import io.xdag.crypto.core.CryptoProvider;
 import io.xdag.crypto.encoding.Base58;
 import io.xdag.db.TransactionHistoryStore;
 import io.xdag.net.Channel;
@@ -229,12 +228,16 @@ public class SyncManager extends AbstractXdagLifecycle {
      */
     public boolean syncPushBlock(BlockWrapper blockWrapper, Bytes32 hashLow) {
         if (syncMap.size() >= MAX_SIZE) {
-            for (int j = 0; j < DELETE_NUM; j++) {
-                List<Bytes32> keyList = new ArrayList<>(syncMap.keySet());
-
-                Bytes32 key = keyList.get(CryptoProvider.nextInt(0, keyList.size()));
-                assert key != null;
-                if (syncMap.remove(key) != null) blockchain.getXdagStats().nwaitsync--;
+            // Evict with the map iterator. Copying the whole key set for every evicted entry made
+            // insertion O(n) per entry and turned a large NO_PARENT backlog into a CPU spike.
+            int removed = 0;
+            for (java.util.Iterator<Bytes32> iterator = syncMap.keySet().iterator();
+                 iterator.hasNext() && removed < DELETE_NUM; removed++) {
+                iterator.next();
+                iterator.remove();
+            }
+            if (removed > 0) {
+                blockchain.getXdagStats().nwaitsync -= removed;
             }
         }
         AtomicBoolean r = new AtomicBoolean(true);
