@@ -1,0 +1,432 @@
+/*
+ * The MIT License (MIT)
+ *
+ * Copyright (c) 2020-2030 The XdagJ Developers
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+
+package io.xdag.xrc;
+
+import io.xdag.Kernel;
+import io.xdag.Wallet;
+import io.xdag.config.Config;
+import io.xdag.config.DevnetConfig;
+import io.xdag.core.Address;
+import io.xdag.core.Block;
+import io.xdag.core.BlockchainImpl;
+import io.xdag.core.ImportResult;
+import io.xdag.core.XAmount;
+import io.xdag.core.XdagField;
+import io.xdag.crypto.SampleKeys;
+import io.xdag.crypto.keys.AddressUtils;
+import io.xdag.crypto.keys.ECKeyPair;
+import io.xdag.db.AddressStore;
+import io.xdag.db.BlockStore;
+import io.xdag.db.TransactionHistoryStore;
+import io.xdag.db.rocksdb.AddressStoreImpl;
+import io.xdag.db.rocksdb.BlockStoreImpl;
+import io.xdag.db.rocksdb.DatabaseFactory;
+import io.xdag.db.rocksdb.DatabaseName;
+import io.xdag.db.rocksdb.OrphanBlockStoreImpl;
+import io.xdag.db.rocksdb.RocksdbFactory;
+import io.xdag.utils.XdagTime;
+import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.units.bigints.UInt64;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.mockito.Mockito;
+
+import java.io.File;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+
+import static io.xdag.core.XdagField.FieldType.XDAG_FIELD_OUT;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * End to end tests: build an XRC transaction, connect the payload and transaction blocks to a
+ * real {@link BlockchainImpl}, apply it through a main block and verify contract state, then
+ * unwind the main block and verify that the state was rolled back.
+ *
+ * <p>Bytecode used in this test:</p>
+ * <pre>
+ *   return42 runtime: 602a60005260206000f3
+ *   storage runtime : 60003560005560005460005260206000f3
+ *   revert runtime  : 60006000fd
+ * </pre>
+ */
+public class XrcIntegrationTest {
+
+    private static final String RETURN42_RUNTIME = "602a60005260206000f3";
+    private static final String RETURN42_INIT = "600a600c600039600a6000f3" + RETURN42_RUNTIME;
+    private static final String STORAGE_RUNTIME = "60003560005560005460005260206000f3";
+    private static final String STORAGE_INIT = "6011600c60003960116000f3" + STORAGE_RUNTIME;
+    private static final String REVERT_RUNTIME = "60006000fd";
+    private static final String REVERT_INIT = "6005600c60003960056000f3" + REVERT_RUNTIME;
+
+    @Rule
+    public TemporaryFolder root = new TemporaryFolder();
+
+    private DevnetConfig config;
+    private Wallet wallet;
+    private Kernel kernel;
+    private DatabaseFactory dbFactory;
+    private AddressStore addressStore;
+    private BlockchainImpl blockchain;
+    private XrcEngine engine;
+    private XrcService service;
+    private ECKeyPair key;
+    private Bytes sender20;
+    private long nextTimestamp;
+    private Block lastMain;
+
+    @Before
+    public void setUp() throws Exception {
+        config = new DevnetConfig();
+        config.getNodeSpec().setStoreDir(root.newFolder().getAbsolutePath());
+        config.getNodeSpec().setStoreBackupDir(root.newFolder().getAbsolutePath());
+        config.setXrcEnabled(true);
+        config.setXrcActivationHeight(0);
+        config.setXrcChainId(0x5846);
+
+        wallet = new Wallet(config);
+        wallet.unlock("password");
+        key = ECKeyPair.fromPrivateKey(SampleKeys.SRIVATE_KEY);
+        wallet.setAccounts(List.of(key));
+        wallet.flush();
+
+        kernel = new Kernel(config, key);
+        kernel.setWallet(wallet);
+        dbFactory = new RocksdbFactory(config);
+        kernel.setDbFactory(dbFactory);
+
+        BlockStore blockStore = new BlockStoreImpl(
+                dbFactory.getDB(DatabaseName.INDEX),
+                dbFactory.getDB(DatabaseName.TIME),
+                dbFactory.getDB(DatabaseName.BLOCK),
+                dbFactory.getDB(DatabaseName.TXHISTORY));
+        blockStore.reset();
+        kernel.setBlockStore(blockStore);
+
+        kernel.setOrphanBlockStore(new OrphanBlockStoreImpl(dbFactory.getDB(DatabaseName.ORPHANIND), kernel));
+        kernel.getOrphanBlockStore().reset();
+
+        addressStore = new AddressStoreImpl(dbFactory.getDB(DatabaseName.ADDRESS));
+        addressStore.reset();
+        kernel.setAddressStore(addressStore);
+        kernel.setTxHistoryStore(Mockito.mock(TransactionHistoryStore.class));
+
+        engine = XrcEngine.create(kernel);
+        assertNotNull(engine);
+        kernel.setXrcEngine(engine);
+
+        blockchain = new BlockchainImpl(kernel);
+        kernel.setBlockchain(blockchain);
+        blockchain.stopCheckMain();
+
+        service = new XrcService(kernel);
+        sender20 = AddressUtils.toBytesAddress(key.getPublicKey());
+        // fund the sender with 1000 XDAG (native ledger units)
+        addressStore.setBalanceRaw(sender20.toArray(), UInt64.valueOf(1000L << 32));
+        nextTimestamp = XdagTime.getCurrentTimestamp();
+    }
+
+    @After
+    public void tearDown() {
+        try {
+            if (blockchain != null) {
+                blockchain.stopCheckMain();
+            }
+            if (dbFactory != null) {
+                dbFactory.close();
+            }
+        } finally {
+            if (wallet != null) {
+                try {
+                    wallet.delete();
+                } catch (Exception ignored) {
+                    // best effort cleanup
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testDeployAndCallContractReturningConstant() throws Exception {
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray(), XAmount.ZERO);
+        connectAndApply(deploy);
+
+        Bytes contract = deploy.getContractAddress();
+        Bytes code = engine.getCode(contract);
+        assertEquals(Bytes.fromHexString(RETURN42_RUNTIME), code);
+
+        XrcExecutionResult call = engine.call(sender20, contract, Bytes.EMPTY, 200_000, 0, false);
+        assertTrue(call.getError(), call.isSuccess());
+        assertEquals(42, call.getReturnData().toUnsignedBigInteger().intValue());
+
+        XrcReceipt receipt = engine.getReceipt(deploy.getTransactionBlock().getHashLow());
+        assertNotNull(receipt);
+        assertTrue(receipt.isSuccess());
+        assertEquals(XrcOp.CREATE, receipt.getOp());
+        assertTrue(receipt.getGasUsed() > 0);
+    }
+
+    @Test
+    public void testContractStorageIsPersistedAndCallable() throws Exception {
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 0,
+                Bytes.fromHexString(STORAGE_INIT).toArray(), XAmount.ZERO);
+        connectAndApply(deploy);
+        Bytes contract = deploy.getContractAddress();
+        assertEquals(Bytes.fromHexString(STORAGE_RUNTIME), engine.getCode(contract));
+
+        byte[] callData = new byte[32];
+        callData[31] = 7;
+        XrcService.Submission call = service.call(key, UInt64.valueOf(2), contract, callData,
+                300_000, 0, XAmount.ZERO);
+        connectAndApply(call);
+
+        assertNotNull(engine.getStorage(contract, Bytes32.ZERO));
+        assertEquals(7, engine.getStorage(contract, Bytes32.ZERO).intValue());
+        XrcReceipt receipt = engine.getReceipt(call.getTransactionBlock().getHashLow());
+        assertNotNull(receipt);
+        assertTrue(receipt.isSuccess());
+
+        // read only call sees the same value (the runtime stores calldata[0] then returns slot 0)
+        XrcExecutionResult read = engine.call(sender20, contract, Bytes.wrap(callData), 200_000, 0, false);
+        assertTrue(read.getError(), read.isSuccess());
+        assertEquals(7, read.getReturnData().toUnsignedBigInteger().intValue());
+    }
+
+    @Test
+    public void testRevertingContractDoesNotChangeState() throws Exception {
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 0,
+                Bytes.fromHexString(REVERT_INIT).toArray(), XAmount.ZERO);
+        connectAndApply(deploy);
+        Bytes contract = deploy.getContractAddress();
+        assertEquals(Bytes.fromHexString(REVERT_RUNTIME), engine.getCode(contract));
+        Bytes32 digestBefore = engine.getStateDigest();
+
+        byte[] callData = new byte[32];
+        callData[31] = 1;
+        XrcService.Submission call = service.call(key, UInt64.valueOf(2), contract, callData,
+                300_000, 0, XAmount.ZERO);
+        connectAndApply(call);
+
+        XrcReceipt receipt = engine.getReceipt(call.getTransactionBlock().getHashLow());
+        assertNotNull(receipt);
+        assertFalse(receipt.isSuccess());
+        assertFalse(receipt.getError().isEmpty());
+        assertEquals(digestBefore, engine.getStateDigest());
+    }
+
+    @Test
+    public void testOutOfGasIsDeterministicFailure() throws Exception {
+        String loopRuntime = "5b600056";
+        String loopInit = "6004600c60003960046000f3" + loopRuntime;
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 0,
+                Bytes.fromHexString(loopInit).toArray(), XAmount.ZERO);
+        connectAndApply(deploy);
+        Bytes contract = deploy.getContractAddress();
+        Bytes32 digestBefore = engine.getStateDigest();
+
+        XrcService.Submission call = service.call(key, UInt64.valueOf(2), contract, new byte[0],
+                100_000, 0, XAmount.ZERO);
+        connectAndApply(call);
+
+        XrcReceipt receipt = engine.getReceipt(call.getTransactionBlock().getHashLow());
+        assertNotNull(receipt);
+        assertFalse(receipt.isSuccess());
+        assertEquals(digestBefore, engine.getStateDigest());
+    }
+
+    @Test
+    public void testMainChainUnwindRollsBackContractStateAndBalance() throws Exception {
+        UInt64 balanceBefore = addressStore.getBalanceRaw(sender20.toArray());
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 0,
+                Bytes.fromHexString(STORAGE_INIT).toArray(), XAmount.ZERO);
+        Block main1 = connectAndApply(deploy);
+        Bytes contract = deploy.getContractAddress();
+        assertTrue(engine.getCode(contract).size() > 0);
+
+        byte[] callData = new byte[32];
+        callData[31] = 9;
+        XrcService.Submission call = service.call(key, UInt64.valueOf(2), contract, callData,
+                300_000, 0, XAmount.ZERO);
+        Block main2 = connectAndApply(call);
+        assertNotEquals(Bytes32.ZERO, engine.getStateDigest());
+        assertTrue(engine.getCode(contract).size() > 0);
+
+        // simulate a re-organization: the last main block is disconnected first
+        blockchain.unSetMain(main2);
+        blockchain.unSetMain(main1);
+
+        assertEquals(Bytes.EMPTY, engine.getCode(contract));
+        assertNull(engine.getStorage(contract, Bytes32.ZERO));
+        assertEquals(Bytes32.ZERO, engine.getStateDigest());
+        assertNull(engine.getReceipt(deploy.getTransactionBlock().getHashLow()));
+        assertNull(engine.getReceipt(call.getTransactionBlock().getHashLow()));
+        // the ledger must be restored as well (the transaction input was refunded on unwind)
+        assertEquals(balanceBefore, addressStore.getBalanceRaw(sender20.toArray()));
+    }
+
+
+    @Test
+    public void testDeployBundledErc20AndQueryIt() throws Exception {
+        // the bundled ERC20 creation code is 6.4 KB: it exercises a 16 block payload chain
+        File erc20 = new File("src/test/resources/solidity/erc20.con");
+        String creationCode = Files.readString(erc20.toPath(), StandardCharsets.UTF_8).trim();
+        assertTrue("erc20.con fixture missing", creationCode.length() > 10000);
+        byte[] initCode = Bytes.fromHexString(creationCode).toArray();
+
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 8_000_000, 0, initCode, XAmount.ZERO);
+        assertEquals(16, deploy.getPayloadBlocks().size());
+        connectAndApply(deploy);
+
+        Bytes contract = deploy.getContractAddress();
+        assertTrue(engine.getCode(contract).size() > 5000);
+
+        // totalSupply() = 0x18160ddd
+        XrcExecutionResult totalSupply = engine.call(sender20, contract,
+                Bytes.fromHexString("0x18160ddd"), 500_000, 0, false);
+        assertTrue(totalSupply.getError(), totalSupply.isSuccess());
+        assertEquals(new BigInteger("100000000000000000000000000"),
+                totalSupply.getReturnData().toUnsignedBigInteger());
+
+        // balanceOf(address) = 0x70a08231 + the address that the constructor credited
+        Bytes balanceOf = Bytes.fromHexString("0x70a0823100000000000000000000000023a6049381fd2cfb0661d9de206613b83d53d7df");
+        XrcExecutionResult balance = engine.call(sender20, contract, balanceOf, 500_000, 0, false);
+        assertTrue(balance.getError(), balance.isSuccess());
+        assertEquals(new BigInteger("100000000000000000000000000"),
+                balance.getReturnData().toUnsignedBigInteger());
+
+        XrcReceipt receipt = engine.getReceipt(deploy.getTransactionBlock().getHashLow());
+        assertNotNull(receipt);
+        assertTrue(receipt.isSuccess());
+        assertTrue(receipt.getGasUsed() > 0);
+    }
+
+
+    @Test
+    public void testUncommittedJournalIsRolledBackOnRecovery() throws Exception {
+        // deploy something so that the state digest is non zero
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray(), XAmount.ZERO);
+        connectAndApply(deploy);
+
+        org.apache.tuweni.bytes.MutableBytes dummyMutable = org.apache.tuweni.bytes.MutableBytes.create(20);
+        dummyMutable.fill((byte) 0x33);
+        Bytes dummy = dummyMutable;
+        byte[] oldDigest = engine.getStateDigest().toArray();
+        byte[] newDigest = new byte[32];
+        newDigest[0] = 1;
+        byte[] txHash = new byte[32];
+        txHash[0] = 9;
+        List<XrcJournal.Entry> entries = new ArrayList<>();
+        entries.add(XrcJournal.Entry.state(XrcContractStore.accountKey(dummy), null));
+        entries.add(XrcJournal.Entry.balance(dummy.toArray(), null));
+        XrcJournal journal = new XrcJournal(txHash, new byte[32], 7, oldDigest, newDigest, entries);
+        engine.getContractStore().put(XrcContractStore.journalKey(Bytes.wrap(txHash)), journal.serialize());
+        // simulate a balance write that happened before the state batch was committed
+        addressStore.setBalanceRaw(dummy.toArray(), UInt64.valueOf(123));
+
+        engine.recoverPendingJournals();
+
+        assertNull(engine.getContractStore().get(XrcContractStore.accountKey(dummy)));
+        assertEquals(0, engine.getLedger().getBalance(dummy).signum());
+        assertNull(engine.getContractStore().get(XrcContractStore.journalKey(Bytes.wrap(txHash))));
+        assertEquals(engine.getStateDigest().toArray()[0], oldDigest[0]);
+    }
+
+    @Test
+    public void testCommittedJournalSurvivesRecovery() throws Exception {
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray(), XAmount.ZERO);
+        connectAndApply(deploy);
+
+        byte[] currentDigest = engine.getStateDigest().toArray();
+        byte[] txHash = new byte[32];
+        txHash[0] = 11;
+        List<XrcJournal.Entry> entries = new ArrayList<>();
+        XrcJournal journal = new XrcJournal(txHash, new byte[32], 8, new byte[32], currentDigest, entries);
+        engine.getContractStore().put(XrcContractStore.journalKey(Bytes.wrap(txHash)), journal.serialize());
+        // simulate a lost last-journal marker
+        engine.getContractStore().delete(XrcContractStore.metaKey(XrcContractStore.META_LAST_JOURNAL));
+
+        engine.recoverPendingJournals();
+
+        assertNotNull(engine.getContractStore().get(XrcContractStore.journalKey(Bytes.wrap(txHash))));
+        assertEquals(Bytes.wrap(txHash), Bytes.wrap(engine.getContractStore()
+                .getMeta(XrcContractStore.META_LAST_JOURNAL)));
+        engine.getContractStore().delete(XrcContractStore.journalKey(Bytes.wrap(txHash)));
+    }
+
+    // ------------------------------------------------------------------
+    // helpers
+    // ------------------------------------------------------------------
+
+    /**
+     * Connects payload blocks, then the transaction block, then mines a main block that carries
+     * the transaction and forces it onto the main chain.
+     */
+    private Block connectAndApply(XrcService.Submission submission) {
+        List<Block> payloads = new ArrayList<>(submission.getPayloadBlocks());
+        for (int i = payloads.size() - 1; i >= 0; i--) {
+            Block payload = payloads.get(i);
+            ImportResult result = blockchain.tryToConnect(payload);
+            assertTrue("payload block rejected: " + result + " " + result.getErrorInfo(),
+                    result == ImportResult.IMPORTED_BEST || result == ImportResult.IMPORTED_NOT_BEST
+                            || result == ImportResult.EXIST);
+        }
+        Block tx = submission.getTransactionBlock();
+        ImportResult txResult = blockchain.tryToConnect(tx);
+        assertTrue("transaction block rejected: " + txResult + " " + txResult.getErrorInfo(),
+                txResult == ImportResult.IMPORTED_BEST || txResult == ImportResult.IMPORTED_NOT_BEST
+                        || txResult == ImportResult.EXIST);
+
+        long timestamp = Math.max(++nextTimestamp, tx.getTimestamp() + 1);
+        List<Address> refs = new ArrayList<>();
+        // link to the previous main block so that the test chain has a real ancestor and a
+        // re-organization does not unwind unrelated blocks
+        if (lastMain != null) {
+            refs.add(new Address(lastMain.getHashLow(), XDAG_FIELD_OUT, XAmount.ZERO, false));
+        }
+        refs.add(new Address(tx.getHashLow(), XDAG_FIELD_OUT, XAmount.ZERO, false));
+        Block main = new Block(config, timestamp, null, refs, true, null, null, -1, XAmount.ZERO, null);
+        main.signOut(key);
+        ImportResult mainResult = blockchain.tryToConnect(main);
+        assertNotEquals("main block rejected: " + mainResult.getErrorInfo(), ImportResult.INVALID_BLOCK, mainResult);
+        blockchain.setMain(main);
+        lastMain = main;
+        return main;
+    }
+}
