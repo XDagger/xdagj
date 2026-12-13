@@ -1,4 +1,4 @@
-# Welcome to XDAGJ
+# Welcome to XDAGJ (Smart contract developing)
 
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2FXDagger%2Fxdagj.svg?type=shield)](https://app.fossa.com/projects/git%2Bgithub.com%2FXDagger%2Fxdagj?ref=badge_shield) ![](https://github.com/XDagger/xdagj/actions/workflows/maven.yml/badge.svg) ![GitHub release (latest SemVer)](https://img.shields.io/github/v/release/XDagger/xdagj) ![GitHub](https://img.shields.io/github/license/XDagger/xdagj) ![GitHub issues](https://img.shields.io/github/issues/XDagger/xdagj)
 
@@ -214,8 +214,6 @@ English is the default language of the documentation; every document has a Chine
 | XRC smart contracts | [XRC_Smart_Contracts.md](./docs/XRC_Smart_Contracts.md) | [XRC_Smart_Contracts_zh.md](./docs/XRC_Smart_Contracts_zh.md) |
 | XRC mainnet upgrade | [XRC_Mainnet_Upgrade_Plan.md](./docs/XRC_Mainnet_Upgrade_Plan.md) | [XRC_Mainnet_Upgrade_Plan_zh.md](./docs/XRC_Mainnet_Upgrade_Plan_zh.md) |
 | XRC v1.0.0 release notes | [XRC_Release_Notes_v1.0.0.md](./docs/XRC_Release_Notes_v1.0.0.md) | [XRC_Release_Notes_v1.0.0_zh.md](./docs/XRC_Release_Notes_v1.0.0_zh.md) |
-| XRC security audit remediation | [XRC_Security_Audit_Remediation.md](./docs/XRC_Security_Audit_Remediation.md) | [XRC_Security_Audit_Remediation_zh.md](./docs/XRC_Security_Audit_Remediation_zh.md) |
-| Firefly v0.8.5 release note | [Firefly.md](./Firefly.md) | [Firefly_zh.md](./Firefly_zh.md) |
 
 External references:
 
