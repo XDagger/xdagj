@@ -306,8 +306,15 @@ Contract balances are not in this database: all balances are read and written th
 After every successful transaction:
 
 ```
-newDigest = sha256(oldDigest || txHash || sorted(keyLen || key || valueLen || value) ...)
+newDigest = sha256(oldDigest || txHash
+    || sorted(keyLen || key || valueLen || value) ...          # contract state
+    || "balance" || count(4) || sorted(addrLen || addr || valueLen || value) ...  # balance deltas
+    || "receipt" || receiptLen(4) || receipt)                 # receipt incl. return data and logs
 ```
+
+Every section is length-prefixed (a deleted key uses `valueLen = -1`) so two different states
+cannot share a digest. Balance deltas and receipts are mixed in on purpose: the digest must change
+when two nodes have identical accounts/storage but different balances or receipts.
 
 At main-block finish the gas-market result is appended as well:
 
@@ -471,9 +478,10 @@ Read-only query: `kernel.getXrcEngine().call(from20, to20, data, gas, value, fal
 9. **Crash consistency**: the contract state database uses a RocksDB WriteBatch; the balance database
    and the contract database are not in the same transaction, so extreme power-loss windows rely on
    journal pre-image recovery. An in-progress per-block gas record is written atomically with each contract
-   transaction and recovered at startup, and the base-fee records are advanced for empty crash gaps.
-   A rollback failure sets a persistent `stateCorrupted` flag so the node refuses further contract
-   execution until it is resynced.
+   transaction and recovered at startup. A gap in the persisted gas-market heights is fatal instead
+   of being backfilled with invented zero-gas blocks. A rollback failure, or a pending journal that
+   matches neither its old nor its new digest, sets a persistent `stateCorrupted` flag so the node
+   refuses further contract execution until it is resynced.
 
 ## 14. Future work
 

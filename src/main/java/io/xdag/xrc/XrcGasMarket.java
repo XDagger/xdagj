@@ -75,7 +75,42 @@ public class XrcGasMarket {
             store.putMeta(META_LAST_BLOCK_HEIGHT, longToBytes(initialLastHeight));
         }
         repairLatestBaseFee();
-        return recoverPending();
+        long recovered = recoverPending();
+        validateHeightConsistency();
+        return recovered;
+    }
+
+    /**
+     * Refuses to start when the persisted gas-market height and its records disagree. Running
+     * with an unknown height would silently change the base fee of every following block.
+     */
+    private void validateHeightConsistency() {
+        long last = lastBlockHeight();
+        if (last < initialLastHeight) {
+            throw new IllegalStateException("gas-market height " + last
+                    + " is below the activation height " + initialLastHeight + "; resync required");
+        }
+        if (last == initialLastHeight) {
+            return;
+        }
+        if (store.get(baseFeeKey(last)) == null) {
+            throw new IllegalStateException("missing base-fee record for applied height " + last
+                    + "; resync required");
+        }
+        if (store.get(gasUsedKey(last)) == null) {
+            throw new IllegalStateException("missing gas-usage record for applied height " + last
+                    + "; resync required");
+        }
+        byte[] nextBaseFee = store.get(baseFeeKey(last + 1));
+        if (nextBaseFee == null) {
+            throw new IllegalStateException("missing next base-fee record for height " + (last + 1)
+                    + "; resync required");
+        }
+        byte[] current = store.getMeta(META_CURRENT_BASE_FEE);
+        if (current == null || bytesToLong(current) != bytesToLong(nextBaseFee)) {
+            throw new IllegalStateException("base-fee state is inconsistent at height " + last
+                    + "; resync required");
+        }
     }
 
     /**
@@ -129,7 +164,10 @@ public class XrcGasMarket {
         recoverPending();
         long last = lastBlockHeight();
         if (last + 1 < height) {
-            fillGap(last + 1, height - 1);
+            // Every active main block records its gas usage. A gap means those records were lost,
+            // so inventing zero-usage blocks would silently move the base fee; refuse instead.
+            throw new IllegalStateException("gas-market height gap " + (last + 1) + ".." + (height - 1)
+                    + " (next block " + height + "); resync required");
         }
         ensureBaseFee(height);
         // The pending marker is created by the first contract transaction. A block without
@@ -153,29 +191,6 @@ public class XrcGasMarket {
                     + " (last recorded height " + lastBlockHeight() + ")");
         }
         store.put(baseFeeKey(height), longToBytes(currentBaseFee()));
-    }
-
-    /**
-     * Fills heights that have no contract transactions and therefore no gas record, advancing the
-     * base fee by one empty block each. This is only used for crash recovery.
-     */
-    private void fillGap(long from, long to) {
-        if (to - from > 10_000L) {
-            throw new IllegalStateException("gas-market gap too large to reconstruct (" + from
-                    + ".." + to + "); resync from a consistent snapshot");
-        }
-        long base = currentBaseFee();
-        Map<byte[], byte[]> puts = new LinkedHashMap<>();
-        for (long height = from; height <= to; height++) {
-            long next = nextBaseFee(base, 0L);
-            puts.put(gasUsedKey(height), longToBytes(0L));
-            puts.put(baseFeeKey(height + 1), longToBytes(next));
-            base = next;
-        }
-        puts.put(XrcContractStore.metaKey(META_CURRENT_BASE_FEE), longToBytes(base));
-        puts.put(XrcContractStore.metaKey(META_LAST_BLOCK_HEIGHT), longToBytes(to));
-        puts.put(XrcContractStore.metaKey(META_LAST_BLOCK_GAS_USED), longToBytes(0L));
-        store.writeBatch(puts, java.util.List.of());
     }
 
     private void writeFinals(long height, long gasUsed, long nextBaseFee) {

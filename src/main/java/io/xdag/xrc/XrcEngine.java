@@ -847,7 +847,8 @@ public class XrcEngine {
             storeReceipt(receipt);
             return;
         }
-        byte[] newDigest = computeDigest(oldDigest, txHash, puts, deletes);
+        byte[] receiptBytes = receipt.serialize();
+        byte[] newDigest = computeDigest(oldDigest, txHash, puts, deletes, balanceUpdates, receiptBytes);
         XrcJournal journalRecord = new XrcJournal(txHash, blockHash, height, oldDigest, newDigest, journal);
         contractStore.put(XrcContractStore.journalKey(Bytes.wrap(txHash)), journalRecord.serialize());
         puts.put(XrcContractStore.journalIndexKey(height, Bytes.wrap(txHash)), txHash);
@@ -862,7 +863,7 @@ public class XrcEngine {
             puts.put(XrcGasMarket.pendingHeightKey(), longToBytes(height));
             puts.put(XrcGasMarket.pendingGasUsedKey(), longToBytes(blockGasUsed));
             puts.put(XrcContractStore.metaKey(XrcContractStore.META_LAST_JOURNAL), txHash);
-            puts.put(XrcContractStore.receiptKey(Bytes.wrap(txHash)), receipt.serialize());
+            puts.put(XrcContractStore.receiptKey(Bytes.wrap(txHash)), receiptBytes);
             puts.put(XrcContractStore.receiptIndexKey(height, Bytes.wrap(txHash)), txHash);
             contractStore.writeBatch(puts, deletes);
         } catch (Throwable t) {
@@ -955,6 +956,7 @@ public class XrcEngine {
         try {
             byte[] digest = contractStore.getMeta(XrcContractStore.META_STATE_DIGEST);
             byte[] lastJournal = contractStore.getMeta(XrcContractStore.META_LAST_JOURNAL);
+            long lastHeight = getLastAppliedHeight();
             List<org.apache.commons.lang3.tuple.Pair<byte[], byte[]>> journals =
                     contractStore.prefix(new byte[] {XrcConstants.STATE_JOURNAL});
             for (org.apache.commons.lang3.tuple.Pair<byte[], byte[]> row : journals) {
@@ -975,7 +977,19 @@ public class XrcEngine {
                             Bytes32.wrap(journal.getTxHash()).toHexString());
                     applyUndo(journal);
                     contractStore.delete(row.getKey());
+                    continue;
                 }
+                if (journal.getMainHeight() > lastHeight) {
+                    // A journal above the applied height must extend the current digest. If it
+                    // matches neither the pre-image nor the post-image, a state write was lost or
+                    // reordered; fail stop instead of extending an unknown state.
+                    stateCorrupted = true;
+                    log.error("XRC journal {} at height {} matches neither the current nor the "
+                                    + "previous state digest; contract state requires a resync",
+                            Bytes32.wrap(journal.getTxHash()).toHexString(), journal.getMainHeight());
+                    return;
+                }
+                // Otherwise this is a committed journal retained for the 256-block reorg window.
             }
         } catch (Throwable t) {
             stateCorrupted = true;
@@ -1024,11 +1038,18 @@ public class XrcEngine {
         return Bytes.wrap(raw).toLong();
     }
 
-    private static byte[] computeDigest(byte[] previous, byte[] txHash, Map<byte[], byte[]> puts,
-                                        Collection<byte[]> deletes) {
+    /**
+     * State digest of one committed transaction: contract state changes, balance deltas and the
+     * persisted receipt (which also carries the logs). The three sections are length-prefixed so
+     * that no two different states can produce the same byte stream.
+     */
+    static byte[] computeDigest(byte[] previous, byte[] txHash, Map<byte[], byte[]> puts,
+                                Collection<byte[]> deletes, Map<Bytes, BigInteger> balanceUpdates,
+                                byte[] receiptBytes) {
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
         out.writeBytes(previous);
         out.writeBytes(txHash);
+
         List<byte[]> keys = new ArrayList<>();
         keys.addAll(puts.keySet());
         keys.addAll(deletes);
@@ -1044,7 +1065,38 @@ public class XrcEngine {
                 out.writeBytes(value);
             }
         }
+
+        List<Bytes> addresses = new ArrayList<>(balanceUpdates.keySet());
+        addresses.sort((a, b) -> UNSIGNED_COMPARATOR.compare(a.toArray(), b.toArray()));
+        out.writeBytes("balance".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        out.writeBytes(intToBytes(addresses.size()));
+        for (Bytes address : addresses) {
+            byte[] key = address.toArray();
+            byte[] value = unsignedBytes(balanceUpdates.get(address));
+            out.writeBytes(intToBytes(key.length));
+            out.writeBytes(key);
+            out.writeBytes(intToBytes(value.length));
+            out.writeBytes(value);
+        }
+
+        out.writeBytes("receipt".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if (receiptBytes == null) {
+            out.writeBytes(intToBytes(-1));
+        } else {
+            out.writeBytes(intToBytes(receiptBytes.length));
+            out.writeBytes(receiptBytes);
+        }
+
         return io.xdag.crypto.hash.HashUtils.sha256(Bytes.wrap(out.toByteArray())).toArray();
+    }
+
+    /** Canonical unsigned big-endian bytes of a non-negative balance. */
+    private static byte[] unsignedBytes(BigInteger value) {
+        byte[] raw = value.toByteArray();
+        if (raw.length > 1 && raw[0] == 0) {
+            return Arrays.copyOfRange(raw, 1, raw.length);
+        }
+        return raw;
     }
 
     private static final Comparator<byte[]> UNSIGNED_COMPARATOR = (a, b) -> {

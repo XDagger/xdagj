@@ -24,12 +24,17 @@
 
 package io.xdag.xrc;
 
+import io.xdag.db.rocksdb.InMemoryKVSource;
 import io.xdag.evm.chainspec.ConstantinopleSpec;
+import io.xdag.utils.BytesUtils;
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.Test;
 
+import java.nio.charset.StandardCharsets;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class XrcGasMarketTest {
@@ -62,6 +67,47 @@ public class XrcGasMarketTest {
                 XrcGasMarket.nextBaseFee(XrcConstants.MAX_BASE_FEE, XrcConstants.BLOCK_GAS_LIMIT));
         assertEquals(XrcConstants.MIN_BASE_FEE, XrcGasMarket.nextBaseFee(0L, 0L));
         assertEquals(XrcConstants.MIN_BASE_FEE, XrcGasMarket.nextBaseFee(1L, 0L));
+    }
+
+    @Test
+    public void sequentialBlocksReopenCleanly() {
+        XrcContractStore store = new XrcContractStore(new InMemoryKVSource());
+        XrcGasMarket market = new XrcGasMarket(store, 0);
+        market.initialize();
+
+        market.beginBlock(1);
+        market.commitBlock(new XrcBlockContext(1, XrcConstants.INITIAL_BASE_FEE,
+                XrcConstants.BLOCK_GAS_LIMIT, Bytes.wrap(new byte[20])));
+
+        XrcGasMarket reopened = new XrcGasMarket(store, 0);
+        reopened.initialize();
+        assertEquals(1L, reopened.lastBlockHeight());
+        reopened.beginBlock(2);
+    }
+
+    @Test
+    public void heightGapIsRejectedInsteadOfInventingEmptyBlocks() {
+        XrcContractStore store = new XrcContractStore(new InMemoryKVSource());
+        XrcGasMarket market = new XrcGasMarket(store, 0);
+        market.initialize();
+
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> market.beginBlock(3));
+        assertTrue(error.getMessage().contains("gap"));
+        assertEquals(0L, market.lastBlockHeight());
+    }
+
+    @Test
+    public void inconsistentHeightMarkerIsRejectedAtStartup() {
+        XrcContractStore store = new XrcContractStore(new InMemoryKVSource());
+        XrcGasMarket market = new XrcGasMarket(store, 0);
+        market.initialize();
+        store.putMeta("lastBlockHeight".getBytes(StandardCharsets.UTF_8),
+                BytesUtils.longToBytes(5, false));
+
+        XrcGasMarket reopened = new XrcGasMarket(store, 0);
+        IllegalStateException error = assertThrows(IllegalStateException.class, reopened::initialize);
+        assertTrue(error.getMessage().contains("missing base-fee record"));
     }
 
     @Test

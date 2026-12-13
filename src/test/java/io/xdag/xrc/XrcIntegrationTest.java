@@ -579,6 +579,31 @@ public class XrcIntegrationTest {
         engine.getContractStore().delete(XrcContractStore.journalKey(Bytes.wrap(txHash)));
     }
 
+    @Test
+    public void testInconsistentJournalFailsStop() throws Exception {
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray(), XAmount.ZERO);
+        connectAndApply(deploy);
+
+        byte[] current = engine.getStateDigest().toArray();
+        byte[] oldDigest = current.clone();
+        oldDigest[0] ^= 0x11;
+        byte[] newDigest = current.clone();
+        newDigest[0] ^= 0x22;
+        byte[] txHash = new byte[32];
+        txHash[0] = 12;
+        XrcJournal journal = new XrcJournal(txHash, new byte[32],
+                engine.getLastAppliedHeight() + 1, oldDigest, newDigest, new ArrayList<>());
+        engine.getContractStore().put(XrcContractStore.journalKey(Bytes.wrap(txHash)),
+                journal.serialize());
+
+        engine.recoverPendingJournals();
+
+        assertTrue(engine.isStateCorrupted());
+        assertNotNull(engine.getContractStore().get(XrcContractStore.journalKey(Bytes.wrap(txHash))));
+        engine.getContractStore().delete(XrcContractStore.journalKey(Bytes.wrap(txHash)));
+    }
+
     // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------

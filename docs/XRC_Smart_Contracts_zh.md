@@ -277,8 +277,14 @@ contractAddress20 = keccak256(rlp([sender20, txNonce]))[12:]
 每笔成功交易后：
 
 ```
-newDigest = sha256(oldDigest || txHash || sorted(keyLen || key || valueLen || value) ...)
+newDigest = sha256(oldDigest || txHash
+    || sorted(keyLen || key || valueLen || value) ...          # 合约状态
+    || "balance" || count(4) || sorted(addrLen || addr || valueLen || value) ...  # 余额变化
+    || "receipt" || receiptLen(4) || receipt)                 # 含返回数据与 logs 的 receipt
 ```
+
+每个区段都带长度前缀（删除的 key 使用 `valueLen = -1`），因此不同状态不会产生相同摘要。余额变化
+与 receipt 被有意混入：即使两个节点的账户/存储完全相同，只要余额或 receipt 不同，摘要就必须不同。
 
 主块完成时还会追加 gas 市场结果：
 
@@ -419,8 +425,9 @@ service.submit(call);
 7. **单条 payload 链**：一笔交易只允许一个链头；批量合约调用需拆成多笔交易。
 8. **EVM 版本固定**：暂不支持 London/Berlin 之后的 opcode 与费用规则；升级需硬分叉。
 9. **崩溃一致性**：合约状态库使用 RocksDB WriteBatch；余额库与合约库不在同一事务中，极端断电
-   窗口依赖 journal 前像恢复。每笔合约交易与进行中的主块 gas 记录原子写入，启动时恢复，并确定性补齐
-   空块崩溃缺口。回滚失败会设置持久的 `stateCorrupted` 标志，节点拒绝继续执行合约直到重新同步。
+   窗口依赖 journal 前像恢复。每笔合约交易与进行中的主块 gas 记录原子写入，启动时恢复。持久化的
+   gas 市场高度一旦出现缺口即视为致命错误，不会用零 gas 区块填补。回滚失败，或待恢复 journal 的新旧
+   摘要都与当前摘要不匹配时，会设置持久的 `stateCorrupted` 标志，节点拒绝继续执行合约直到重新同步。
 
 ## 14. 未来工作
 
