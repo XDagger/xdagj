@@ -4,6 +4,8 @@ XDAG: A Novel DAG-Based Cryptocurrency
 
 ## Introduction
 
+> [English](XDAGJ_A_new_DAG_based_cryptocurrency_en.md) | [中文](XDAGJ_A_new_DAG_based_cryptocurrency_zh.md)
+
 XDAG is an avant-garde distributed ledger technology (DLT) based on the directed acyclic graph (DAG) infrastructure. It is the premier community-driven DAG+POW project that can be mined, with the major network launched in January 2018. XDAG has an approximate maximum supply of 1.446294144 billion without any private placement, initial coin offering (ICO), or project sponsor. Thus, it embodies a genuinely decentralized, efficient, secure, and equitable sentiment, being developed and maintained by blockchain aficionados from across the globe. Even though XDAG is a DAG protocol, its transaction design has similarities to Bitcoin's UTXO, with its development sharing some parallels with Bitcoin as well.
 
 ## The Saga of XDAG

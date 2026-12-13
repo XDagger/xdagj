@@ -1,5 +1,7 @@
 # XDAGJ Devnet Construction Tutorial
 
+> [English](XDAGJ_Devnet_Tutorial_en.md) | [中文](XDAGJ_Devnet_Tutorial_zh.md)
+
 
   - [System environment and hardware requirements](#system-environment-and-hardware-requirements)
   - [Build](#build)
@@ -263,5 +265,3 @@ For details, please refer to [XDAGJ Access Test Net Tutorial](./XDAGJ_TestNet_Tu
 At this point, you can use XDAGJ to build a private chain environment unique to you
 
 You can test the existing functions and look for any errors that may cause the system to fail or crash. We welcome you to put forward any existing problems or suggestions for improvement in [Issue](https://github.com/XDagger/xdagj/issues)
-
-

@@ -1,5 +1,7 @@
 # XDAGJ测试网接入教程
 
+> [English](XDAGJ_TestNet_Tutorial_en.md) | [中文](XDAGJ_TestNet_Tutorial_zh.md)
+
 现阶段XDAGJ只提供矿池功能，用户可以利用原有C语言版本的XDAG客户端钱包参与到测试环节中。本教程提供的环境非必需，用户可以根据自身操作系统执行对应的步骤
 
   - [钱包接入教程](#钱包接入教程)

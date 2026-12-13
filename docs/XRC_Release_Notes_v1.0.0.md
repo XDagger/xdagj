@@ -1,0 +1,89 @@
+# XDAGJ v1.0.0 — XRC smart contracts
+
+> [English](XRC_Release_Notes_v1.0.0.md) | [中文](XRC_Release_Notes_v1.0.0_zh.md)
+
+> Release notes for the first XDAGJ release with smart contract support.
+> Protocol: [XRC_Smart_Contracts.md](XRC_Smart_Contracts.md)
+> Upgrade: [XRC_Mainnet_Upgrade_Plan.md](XRC_Mainnet_Upgrade_Plan.md)
+
+## Highlights
+
+- **XRC (XDAG Request Contract) layer**: a deterministic EVM (Byzantium + Constantinople
+  extensions) running on top of the existing 512-byte XDAG block format.
+- **Contract deployment and calls** with a 26 KB payload per transaction. Bytecode and calldata
+  are carried by chained payload blocks referenced from a normal account transaction; the XDAG
+  block signature authenticates the whole operation.
+- **Exact value accounting**: contract balances use the native XDAG ledger unit
+  (1 XDAG = 2^32 units) and the same `ADDRESS` database as plain accounts, so contract transfers
+  never lose precision.
+- **Reorg safe**: every applied contract transaction writes an undo journal and a chained state
+  digest; main-chain unwinding restores contract accounts, storage, balances and the digest.
+- **RPC and CLI**: read-only calls, storage/code/account queries, receipts with logs, gas
+  estimation and personal deploy/call methods; `xrc` command group in the CLI wallet.
+- **Deterministic failure handling**: revert, out-of-gas and insufficient balance produce a failed
+  receipt and leave the state digest unchanged.
+
+## Compatibility
+
+| | XDAGJ ≤ 0.8.5 | XDAGJ 1.0.0 |
+|---|---|---|
+| Block sync before activation | yes | yes |
+| Block sync after activation | no (stops at the fork height) | yes |
+| Plain transfers | yes | yes |
+| XRC deploy/call | no | yes |
+| New RPC methods | method not found | yes |
+
+This release is a **consensus hard fork** activated by main-chain height. Every node and pool must
+upgrade before the activation height. See the upgrade plan for the exact schedule and runbook.
+
+## Configuration
+
+Mainnet (activation height is set at release time):
+
+```hocon
+xrc.enabled = true
+xrc.activationHeight = <H>
+xrc.chainId = 22596
+xrc.maxGasLimit = 10000000
+xrc.maxPayloadChunks = 64
+xrc.abortHeight = -1
+```
+
+Testnet / devnet ship with `activationHeight = 0` (enabled immediately).
+
+## New RPC methods
+
+- `xdag_xrcStatus`
+- `xdag_getContractCode`, `xdag_getContractStorage`, `xdag_getContractAccount`
+- `xdag_callContract`, `xdag_estimateContractGas`
+- `xdag_getXrcReceipt`
+- `xdag_personal_deployContract`, `xdag_personal_callContract`
+
+## New CLI commands
+
+```text
+xdag> xrc status
+xdag> xrc code <address>
+xdag> xrc storage <address> <slot>
+xdag> xrc deploy <initCodeHex> [gas] [value]
+xdag> xrc call <address> <dataHex> [gas] [value]
+xdag> xrc receipt <txHash>
+```
+
+## Tests
+
+- 527 automated tests pass (`mvn -o test`), including:
+  - the ported EVM opcode/precompile/transaction test suites (276 tests);
+  - XRC envelope, payload chain, address derivation and unit tests;
+  - end-to-end integration: deploy, call, storage, revert, out-of-gas, reorg rollback, journal
+    crash recovery, and a real 6.4 KB ERC-20 deployment over a 16-block payload chain.
+
+## Known limitations (v1)
+
+- The state digest is not a consensus block-header state root (auditing aid only).
+- Gas price is fixed to zero; the XDAG transaction fee is charged by the ledger.
+- Payload is limited to 64 chained blocks (26 KB) per transaction.
+- Pre-1.0.0 nodes cannot follow the chain after activation.
+- The snapshot tool does not include the `CONTRACT` database yet; use pre-activation snapshots or
+  copy the database manually.
+- Execution is single threaded inside block application; the 10,000,000 gas cap bounds the work.

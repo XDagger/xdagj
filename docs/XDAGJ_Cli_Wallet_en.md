@@ -1,6 +1,6 @@
 # XDAGJ Command Line Interface Wallet Tutorial
 
-# XDAGJ Command Line Interface Wallet Tutorial
+> [English](XDAGJ_Cli_Wallet_en.md) | [中文](XDAGJ_Cli_Wallet_zh.md)
 
 This section describes wallet-related 'xdag-cli' commands.
 
@@ -187,3 +187,41 @@ This command is used to display the xdagj version number.
 xdager@localhost xdag_full_node % ./xdag.sh --version
 0.6.5
 ```
+
+## Smart contracts (XRC, v1.0.0+)
+
+The interactive shell exposes an `xrc` command group. It uses the node's default wallet key, computes
+the next transaction nonce automatically, submits the payload chain and the transaction block and
+broadcasts them to peers.
+
+```text
+xdag> xrc status
+xdag> xrc code <address>
+xdag> xrc storage <address> <slot>
+xdag> xrc deploy <initCodeHex> [gas] [value]
+xdag> xrc call <address> <dataHex> [gas] [value]
+xdag> xrc receipt <txHash>
+```
+
+- `deploy` prints the transaction hash, the predicted contract address, the nonce used and the gas
+  limit. `call` prints the transaction hash and the target contract.
+- `value` is expressed in the native ledger unit (`1 XDAG = 4294967296`). Gas is a compute budget;
+  the XDAG transaction fee is charged by the ledger (see the specification).
+- `receipt` accepts a `0x`-prefixed 32-byte transaction hash and prints success, gas used, return
+  data, contract address and logs.
+
+Example: deploy a contract whose runtime code returns `42` and call it.
+
+```text
+xdag> xrc deploy 600a600c600039600a6000f3602a60005260206000f3 1000000 0
+deployment submitted
+  tx      : <base58 tx address>
+  contract: <base58 contract address>
+  nonce   : 1
+  gasLimit: 1000000
+xdag> xrc receipt 0x<64 hex>
+  success   : true
+  gasUsed   : ...
+```
+
+Full protocol documentation: [XRC_Smart_Contracts.md](XRC_Smart_Contracts.md).

@@ -1,5 +1,7 @@
 ### XDAGJ networking specification
 
+> [English](XDAGJ_Networking_Specification.md) | [中文](XDAGJ_Networking_Specification_zh.md)
+
 ---
 
 #### Why use libp2p?
@@ -82,4 +84,3 @@ Discovery uses secp256k1 for encryption operations, and performs secp256k1 signa
 In XDAGJ, the processor relies on the Netty framework. You can use the unencrypted processor in the framework and add the logging function to start data tracking.
 
 For temporary test scenarios, you can use **tcpdump** or **Wireshark** to view network data.
-

@@ -1,5 +1,7 @@
 ![](img/xdag/XDAG_first.png)
 # XDAG: A new DAG-based cryptocurrency
+
+> [English](XDAGJ_A_new_DAG_based_cryptocurrency_en.md) | [中文](XDAGJ_A_new_DAG_based_cryptocurrency_zh.md)
 ## 导读
 XDAG是一个基于有向无环图（DAG）基础架构的新一代公链，是首个可挖矿、纯社区驱动的DAG+POW项目，主网在2018年1月上线。XDAG在保持了高并发性的特点同时解决了目前传统区块链技术无法解决的“不可能三角”（去中心化、安全、高并发）矛盾,总量14.46294144亿。XDAG没有项目方，没有ico、没有私募、没有预挖矿，全靠来自世界各地的极客爱好者共同组织开发维护，真正去中心化、高效、安全，公平公正。
 
@@ -170,8 +172,3 @@ Telegram：https://t.me/dagger_cryptocurrency
 推特：https://twitter.com/XDAG_Community
 
 微信公众号：xdag_dev
-
-
-
-
-

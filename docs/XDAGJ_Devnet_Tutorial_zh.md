@@ -1,5 +1,7 @@
 # XDAGJ私有链搭建教程
 
+> [English](XDAGJ_Devnet_Tutorial_en.md) | [中文](XDAGJ_Devnet_Tutorial_zh.md)
+
 
   - [系统环境与硬件要求](#系统环境与硬件要求)
   - [构建XDAGJ客户端](#构建XDAGJ客户端)
@@ -240,4 +242,3 @@ miner.maxMinerPerAccount       #相同钱包账户允许最多的接入矿工数
 至此，您已经可以使用XDAGJ构建一个属于您独有的私有链环境
 
 您可以对现有的功能进行测试，寻找任何有可能令系统出错或者崩溃的错误。我们非常欢迎您在[Issue](https://github.com/XDagger/xdagj/issues)中提出任何存在的问题或者改进的建议
-

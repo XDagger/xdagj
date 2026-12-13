@@ -1,5 +1,7 @@
 # XDAGJ RPC Service Tutorial
 
+> [English](XDAGJ_RPC_Service_Tutorial_en.md) | [中文](XDAGJ_RPC_Service_Tutorial_zh.md)
+
 This section describes XDAGJ RPC service.
 
 - [System environment](#system-environment)
@@ -32,8 +34,3 @@ The configuration file is located in `src/main/resources/xdag-XXX.conf`, if you 
     ```json
     {"jsonrpc":"2.0","id":1,"result":{"currentBlock":"0x30331","highestBlock":"0x30331"}}
     ```
-  
-  
-
-
-

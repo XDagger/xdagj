@@ -1,0 +1,86 @@
+# XDAGJ v1.0.0 — XRC 智能合约
+
+> [English](XRC_Release_Notes_v1.0.0.md) | [中文](XRC_Release_Notes_v1.0.0_zh.md)
+
+> 首个支持智能合约的 XDAGJ 版本发布说明。
+> 协议：[XRC 智能合约规范](XRC_Smart_Contracts_zh.md)（English: [XRC_Smart_Contracts.md](XRC_Smart_Contracts.md)）
+> 升级：[XRC 主网升级方案](XRC_Mainnet_Upgrade_Plan_zh.md)（English: [XRC_Mainnet_Upgrade_Plan.md](XRC_Mainnet_Upgrade_Plan.md)）
+
+## 亮点
+
+- **XRC（XDAG Request Contract）层**：一个确定性的 EVM（Byzantium + Constantinople 扩展），
+  运行在现有的 512 字节 XDAG 区块格式之上。
+- **合约部署与调用**：每笔交易可携带 26 KB 的 payload。字节码与 calldata 由链式 payload
+  区块承载，这些区块由一笔普通账户交易引用；XDAG 区块签名对整笔操作进行认证。
+- **精确的价值记账**：合约余额使用 XDAG 原生账本单位（1 XDAG = 2^32 units），并与普通账户
+  共用同一个 `ADDRESS` 数据库，因此合约转账不会丢失精度。
+- **重组安全**：每笔生效的合约交易都会写入 undo journal 与链式 state digest；主链回滚会
+  恢复合约账户、存储、余额与 digest。
+- **RPC 与 CLI**：只读调用、storage/code/account 查询、带日志的 receipt、gas 估算
+  以及 personal 的部署/调用方法；CLI 钱包中提供 `xrc` 命令组。
+- **确定性的失败处理**：revert、out-of-gas 与余额不足都会产生一个失败的 receipt，
+  并保持 state digest 不变。
+
+## 兼容性
+
+| | XDAGJ ≤ 0.8.5 | XDAGJ 1.0.0 |
+|---|---|---|
+| 激活前的区块同步 | 是 | 是 |
+| 激活后的区块同步 | 否（在分叉高度处停止） | 是 |
+| 普通转账 | 是 | 是 |
+| XRC 部署/调用 | 否 | 是 |
+| 新增 RPC 方法 | method not found | 是 |
+
+本次发布是一次由主链高度触发的**共识硬分叉（consensus hard fork）**。所有节点与矿池都必须
+在激活高度之前完成升级。具体时间表与操作手册请参阅升级方案。
+
+## 配置
+
+主网（激活高度在发布时设定）：
+
+```hocon
+xrc.enabled = true
+xrc.activationHeight = <H>
+xrc.chainId = 22596
+xrc.maxGasLimit = 10000000
+xrc.maxPayloadChunks = 64
+xrc.abortHeight = -1
+```
+
+测试网 / 开发网默认 `activationHeight = 0`（立即启用）。
+
+## 新增 RPC 方法
+
+- `xdag_xrcStatus`
+- `xdag_getContractCode`, `xdag_getContractStorage`, `xdag_getContractAccount`
+- `xdag_callContract`, `xdag_estimateContractGas`
+- `xdag_getXrcReceipt`
+- `xdag_personal_deployContract`, `xdag_personal_callContract`
+
+## 新增 CLI 命令
+
+```text
+xdag> xrc status
+xdag> xrc code <address>
+xdag> xrc storage <address> <slot>
+xdag> xrc deploy <initCodeHex> [gas] [value]
+xdag> xrc call <address> <dataHex> [gas] [value]
+xdag> xrc receipt <txHash>
+```
+
+## 测试
+
+- 527 个自动化测试全部通过（`mvn -o test`），包括：
+  - 移植的 EVM opcode/precompile/transaction 测试套件（276 个测试）；
+  - XRC envelope、payload 链、地址派生以及单元测试；
+  - 端到端集成：部署、调用、存储、revert、out-of-gas、重组回滚、journal
+    崩溃恢复，以及在 16 个区块的 payload 链上完成一次真实的 6.4 KB ERC-20 部署。
+
+## 已知限制（v1）
+
+- state digest 并不是共识区块头中的 state root（仅用作审计辅助）。
+- gas price 固定为零；XDAG 交易手续费由账本收取。
+- 每笔交易的 payload 上限为 64 个链式区块（26 KB）。
+- 1.0.0 之前的节点在激活后无法跟随主链。
+- 快照工具暂不包含 `CONTRACT` 数据库；请使用激活前的快照，或手动复制数据库。
+- 执行在区块应用过程中是单线程的；10,000,000 的 gas 上限限定了工作量。

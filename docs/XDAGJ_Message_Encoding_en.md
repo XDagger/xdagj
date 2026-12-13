@@ -1,4 +1,6 @@
 # Message Encoding
+
+> [English](XDAGJ_Message_Encoding_en.md) | [中文](XDAGJ_Message_Encoding_zh.md)
 Xdagj network messages format.
 
 ## Types

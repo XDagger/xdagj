@@ -1,5 +1,7 @@
 ### XDAGJ Configuration Time Synchronization
 
+> [English](XDAGJ_Time_Synchronization_en.md) | [中文](XDAGJ_Time_Synchronization_zh.md)
+
 ------
 
 #### Linux（Ubuntu）
@@ -38,4 +40,3 @@ sudo hwclock -w
 ##### 5. Verify
 
 Modify the local time, and automatically synchronize the correct time after five minutes.
-

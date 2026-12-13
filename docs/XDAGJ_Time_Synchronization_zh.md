@@ -1,5 +1,7 @@
 ### XDAGJ 配置时间同步
 
+> [English](XDAGJ_Time_Synchronization_en.md) | [中文](XDAGJ_Time_Synchronization_zh.md)
+
 ------
 
 #### Linux（Ubuntu）

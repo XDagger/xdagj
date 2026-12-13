@@ -1,5 +1,7 @@
 # Win10配置RandomX算法环境
 
+> [English](Win10_Configuration_RandomX_Algorithm_Environment_en.md) | [中文](Win10_Configuration_RandomX_Algorithm_Environment_zh.md)
+
 ## 开启本地安全组策略
 
 该步骤仅家庭版用户需要操作，专业版默认打开本地安全组策略，用户无需操作
@@ -39,5 +41,3 @@ pause
 - 为锁定内存页添加计算机用户名，确认之后重启电脑
 
 ![RandomX_three](img/RandomX_three.png)
-
-  
