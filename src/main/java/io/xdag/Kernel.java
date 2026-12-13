@@ -47,6 +47,7 @@ import io.xdag.pool.WebSocketServer;
 import io.xdag.pool.PoolAwardManagerImpl;
 import io.xdag.rpc.api.XdagApi;
 import io.xdag.rpc.api.impl.XdagApiImpl;
+import io.xdag.xrc.XrcEngine;
 import io.xdag.utils.XdagTime;
 import lombok.Getter;
 import lombok.Setter;
@@ -96,6 +97,9 @@ public class Kernel {
     protected TelnetServer telnetServer;
 
     protected RandomX randomx;
+
+    /** Smart contract engine; null when XRC is disabled for this network. */
+    protected XrcEngine xrcEngine;
 
     // Running status flag
     protected AtomicBoolean isRunning = new AtomicBoolean(false);
@@ -164,6 +168,9 @@ public class Kernel {
         // Initialize RandomX
         randomx = new RandomX(config);
         randomx.start();
+
+        // Initialize the smart contract engine (before the blockchain, which captures it)
+        xrcEngine = XrcEngine.create(this);
 
         // Initialize blockchain
         blockchain = new BlockchainImpl(this);

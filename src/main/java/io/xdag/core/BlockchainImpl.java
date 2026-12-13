@@ -43,6 +43,8 @@ import io.xdag.crypto.keys.Signer;
 import io.xdag.db.*;
 import io.xdag.db.rocksdb.RocksdbKVSource;
 import io.xdag.db.rocksdb.SnapshotStoreImpl;
+import io.xdag.xrc.XrcEngine;
+import io.xdag.xrc.XrcExecutionResult;
 import io.xdag.listener.BlockMessage;
 import io.xdag.listener.Listener;
 import io.xdag.listener.PretopMessage;
@@ -110,6 +112,9 @@ public class BlockchainImpl implements Blockchain {
     private final LinkedHashMap<Bytes, Block> memOrphanPool = new LinkedHashMap<>();
     private final Map<Bytes, Integer> memOurBlocks = new ConcurrentHashMap<>();
 
+    // Smart contract engine (null when XRC is disabled)
+    private final XrcEngine xrcEngine;
+
     // Stats and status tracking
     private final XdagStats xdagStats;
     private final Kernel kernel;
@@ -159,6 +164,7 @@ public class BlockchainImpl implements Blockchain {
         this.blockStore = kernel.getBlockStore();
         this.orphanBlockStore = kernel.getOrphanBlockStore();
         this.txHistoryStore = kernel.getTxHistoryStore();
+        this.xrcEngine = kernel.getXrcEngine();
         snapshotHeight = kernel.getConfig().getSnapshotSpec().getSnapshotHeight();
 
         // Initialize snapshot if enabled
@@ -1023,6 +1029,10 @@ public class BlockchainImpl implements Blockchain {
      * Execute block and return gas fee
      */
     private XAmount applyBlock(boolean flag, Block block) {
+        return applyBlock(flag, block, flag ? block : null);
+    }
+
+    private XAmount applyBlock(boolean flag, Block block, Block mainBlock) {
         // Block already processed
         if ((block.getInfo().flags & BI_MAIN_REF) != 0) {
             return XAmount.ZERO.subtract(XAmount.ONE);
@@ -1047,7 +1057,7 @@ public class BlockchainImpl implements Blockchain {
                 ref = getBlockByHash(link.getAddress(), true);
                 ref.getInfo().setFee(XAmount.ZERO);
 
-                XAmount childGas = applyBlock(false, ref);
+                XAmount childGas = applyBlock(false, ref, mainBlock);
 
                 int refFlag = ref.getInfo().getFlags() & ~(BI_OURS | BI_REMARK);
                 int executionState = 0;
@@ -1151,6 +1161,17 @@ public class BlockchainImpl implements Blockchain {
 
         updateBlockFlag(block, BI_APPLIED, true);
 
+        // Smart contract execution: only transaction blocks that are being applied by a main
+        // block reach this point exactly once (the BI_MAIN_REF guard above prevents replays).
+        if (xrcEngine != null && mainBlock != null && isTxBlock(block)) {
+            XrcExecutionResult xrcResult = xrcEngine.apply(block, mainBlock);
+            if (xrcResult != null) {
+                log.debug("XRC tx {} executed: success={}, gasUsed={}, contract={}",
+                        block.getHashLow().toHexString(), xrcResult.isSuccess(), xrcResult.getGasUsed(),
+                        xrcResult.getContractAddress().toHexString());
+            }
+        }
+
 //        XAmount totalFee = gasCollected.add(blockGas);
 //        block.getInfo().setFee(totalFee);
         if (!flag && isTxBlock(block)) {
@@ -1175,6 +1196,10 @@ public class BlockchainImpl implements Blockchain {
         List<Address> links = block.getLinks();
         Collections.reverse(links); // must be reverse
         if ((block.getInfo().flags & BI_APPLIED) != 0) {
+            // Undo contract state before the ledger movements are reverted below.
+            if (xrcEngine != null) {
+                xrcEngine.revert(block);
+            }
             // TX block created by wallet or pool will not set fee = minGas, set here
 //            if (!block.getInputs().isEmpty() && block.getFee().equals(XAmount.ZERO)) {
 //                block.getInfo().setFee(getTxFee(block));
@@ -1203,8 +1228,12 @@ public class BlockchainImpl implements Blockchain {
                         addressStore.updateTxQuantity(address, exeNonce.subtract(UInt64.ONE));
                         log.info("current nonce subtract one");
                     } else if (link.getType() == XDAG_FIELD_OUTPUT) {
-                        // When add amount in 'Apply' subtract fee, so unApply also subtract fee
-                        subtractAmount(BasicUtils.hash2byte(link.getAddress()), link.getAmount().subtract(block.getFee().divide(outPutNum(block))), block);
+                        // Mirror applyBlock exactly: every OUTPUT link is credited
+                        // (amount - outPutLimit). Using outPutLimit (instead of fee/outputs)
+                        // keeps apply/unapply symmetric when a transaction references
+                        // zero-value payload blocks, which also count as outputs.
+                        subtractAmount(BasicUtils.hash2byte(link.getAddress()),
+                                link.getAmount().subtract(outPutLimit(block)), block);
                     }
                 }
 
@@ -1279,7 +1308,7 @@ public class BlockchainImpl implements Blockchain {
             xdagStats.nmain++;
 
             // Recursively execute blocks referenced by main block and get fees
-            XAmount mainBlockFee = applyBlock(true, block); //the mainBlock may have tx, return the fee to itself.
+            XAmount mainBlockFee = applyBlock(true, block, block); //the mainBlock may have tx, return the fee to itself.
             if (mainBlockFee.compareTo(XAmount.ZERO) < 0) {// normal mainBlock will not go into this
                 return;
             } else {
@@ -1912,8 +1941,12 @@ public class BlockchainImpl implements Blockchain {
 
     public boolean checkMineAndAdd(Block block) {
         List<ECKeyPair> ourkeys = wallet.getAccounts();
-        // Only one output signature
+        // Only one output signature. Blocks that carry no signature (for example XRC payload
+        // blocks, which are pure data carriers) simply cannot be "our" blocks.
         Signature signature = block.getOutsig();
+        if (signature == null || ourkeys == null || ourkeys.isEmpty()) {
+            return false;
+        }
         // Iterate through all keys
         for (int i = 0; i < ourkeys.size(); i++) {
             ECKeyPair ecKey = ourkeys.get(i);
