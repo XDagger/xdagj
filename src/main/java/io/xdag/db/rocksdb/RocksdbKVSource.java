@@ -401,4 +401,25 @@ public class RocksdbKVSource implements KVSource<byte[], byte[]> {
             log.info("");
         }
     }
+
+    @Override
+    public void writeBatch(java.util.Map<byte[], byte[]> puts, java.util.Collection<byte[]> deletes) {
+        java.util.Objects.requireNonNull(db, "db not initialized");
+        try (org.rocksdb.WriteBatch batch = new org.rocksdb.WriteBatch();
+             org.rocksdb.WriteOptions options = new org.rocksdb.WriteOptions()) {
+            if (puts != null) {
+                for (java.util.Map.Entry<byte[], byte[]> entry : puts.entrySet()) {
+                    batch.put(entry.getKey(), entry.getValue());
+                }
+            }
+            if (deletes != null) {
+                for (byte[] key : deletes) {
+                    batch.delete(key);
+                }
+            }
+            db.write(options, batch);
+        } catch (RocksDBException e) {
+            throw new RuntimeException("Failed to write batch to " + name, e);
+        }
+    }
 }

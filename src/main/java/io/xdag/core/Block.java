@@ -104,6 +104,31 @@ public class Block implements Cloneable {
             int defKeyIndex,
             XAmount fee,
             UInt64 txNonce) {
+        this(config, timestamp, links, pendings, mining, keys, remark, null, defKeyIndex, fee, txNonce);
+    }
+
+    /**
+     * Creates a block whose REMARK field contains arbitrary binary data (used by smart contract
+     * transactions, whose remark is a 32-byte commitment rather than a printable memo).
+     */
+    public static Block withRawRemark(Config config, long timestamp, List<Address> links,
+                                      List<Address> pendings, boolean mining, List<ECKeyPair> keys,
+                                      byte[] remark, int defKeyIndex, XAmount fee, UInt64 txNonce) {
+        return new Block(config, timestamp, links, pendings, mining, keys, null, remark, defKeyIndex, fee, txNonce);
+    }
+
+    private Block(
+            Config config,
+            long timestamp,
+            List<Address> links,
+            List<Address> pendings,
+            boolean mining,
+            List<ECKeyPair> keys,
+            String remark,
+            byte[] rawRemark,
+            int defKeyIndex,
+            XAmount fee,
+            UInt64 txNonce) {
         parsed = true;
         info = new BlockInfo();
         this.info.setTimestamp(timestamp);
@@ -147,12 +172,17 @@ public class Block implements Cloneable {
             }
         }
 
-        if (StringUtils.isAsciiPrintable(remark)) {
+        byte[] remarkData = null;
+        if (rawRemark != null) {
+            remarkData = rawRemark;
+        } else if (StringUtils.isAsciiPrintable(remark)) {
+            remarkData = remark.getBytes(StandardCharsets.UTF_8);
+        }
+        if (remarkData != null) {
             setType(XDAG_FIELD_REMARK, lenghth++);
-            byte[] data = remark.getBytes(StandardCharsets.UTF_8);
             byte[] safeRemark = new byte[32];
             Arrays.fill(safeRemark, (byte) 0);
-            System.arraycopy(data, 0, safeRemark, 0, Math.min(data.length, 32));
+            System.arraycopy(remarkData, 0, safeRemark, 0, Math.min(remarkData.length, 32));
             this.info.setRemark(safeRemark);
         }
 
@@ -332,7 +362,11 @@ public class Block implements Cloneable {
         tempLength = length;
         int res;
         if (length == 16) {
+            // A fully occupied body has no room for the nonce field; this is legacy behaviour.
             return encoder.toBytes();
+        }
+        if (length > 16) {
+            throw new IllegalStateException("block body uses " + length + " fields (max 16)");
         }
         res = 15 - length;
         for (int i = 0; i < res; i++) {

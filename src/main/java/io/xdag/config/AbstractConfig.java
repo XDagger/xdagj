@@ -44,7 +44,7 @@ import java.util.*;
 @Slf4j
 @Getter
 @Setter
-public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, RPCSpec, SnapshotSpec, RandomxSpec, FundSpec {
+public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, RPCSpec, SnapshotSpec, RandomxSpec, FundSpec, XrcSpec {
 
     protected String configName;
 
@@ -148,6 +148,14 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
     // RandomX configuration
     protected boolean flag;
 
+    // XRC smart contract configuration
+    protected boolean xrcEnabled = false;
+    protected long xrcActivationHeight = -1;
+    protected int xrcChainId;
+    protected long xrcMaxGasLimit = 10_000_000L;
+    protected int xrcMaxPayloadChunks = 64;
+    protected long xrcAbortHeight = -1;
+
     protected AbstractConfig(String rootDir, String configName, Network network, short networkVersion) {
         this.rootDir = rootDir;
         this.configName = configName;
@@ -183,6 +191,11 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
     }
 
     @Override
+    public XrcSpec getXrcSpec() {
+        return this;
+    }
+
+    @Override
     public Network getNetwork() {
         return this.network;
     }
@@ -213,6 +226,9 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
 
     @Override
     public CapabilityTreeSet getClientCapabilities() {
+        if (xrcEnabled) {
+            return CapabilityTreeSet.of(Capability.FULL_NODE, Capability.LIGHT_NODE, Capability.SMART_CONTRACT);
+        }
         return CapabilityTreeSet.of(Capability.FULL_NODE, Capability.LIGHT_NODE);
     }
 
@@ -267,6 +283,13 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
         }
         flag = config.hasPath("randomx.flags.fullmem") && config.getBoolean("randomx.flags.fullmem");
 
+        // XRC smart contract configuration
+        xrcEnabled = config.hasPath("xrc.enabled") && config.getBoolean("xrc.enabled");
+        xrcActivationHeight = config.hasPath("xrc.activationHeight") ? config.getLong("xrc.activationHeight") : -1L;
+        xrcChainId = config.hasPath("xrc.chainId") ? config.getInt("xrc.chainId") : (network == null ? 0 : network.ordinal() + 0x5844);
+        xrcMaxGasLimit = config.hasPath("xrc.maxGasLimit") ? config.getLong("xrc.maxGasLimit") : 10_000_000L;
+        xrcMaxPayloadChunks = config.hasPath("xrc.maxPayloadChunks") ? config.getInt("xrc.maxPayloadChunks") : 64;
+        xrcAbortHeight = config.hasPath("xrc.abortHeight") ? config.getLong("xrc.abortHeight") : -1L;
     }
 
     @Override

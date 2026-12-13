@@ -1,0 +1,92 @@
+/*
+ * The MIT License (MIT)
+ *
+ * Copyright (c) 2020-2030 The XdagJ Developers
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+
+package io.xdag.xrc;
+
+/**
+ * Protocol constants of the XRC ("XDAG Request Contract") smart contract layer.
+ *
+ * <p>XRC reuses the existing 512-byte XDAG block format. A contract transaction is a regular
+ * account-model transaction block whose {@code REMARK} field carries a 32-byte commitment and
+ * which additionally references up to {@link #MAX_PAYLOAD_CHUNKS} zero-value "payload blocks".
+ * Each payload block carries {@link #CHUNK_BYTES} bytes of the serialized, signed-by-the-block
+ * transaction envelope. This keeps the on-wire block format untouched: nodes that do not know
+ * about XRC simply see a transfer plus a few extra zero-value references.</p>
+ */
+public final class XrcConstants {
+
+    private XrcConstants() {
+    }
+
+    /** Envelope version understood by this implementation. */
+    public static final byte VERSION = 1;
+
+    /** Magic prefix of an XRC transaction remark ("XRC1"). */
+    public static final byte[] REMARK_MAGIC = new byte[] {'X', 'R', 'C', '1'};
+
+    /** Magic prefix of an XRC payload block ("XDAGXRC1", 8 bytes, stored in the transport word). */
+    public static final byte[] DATA_BLOCK_MAGIC = new byte[] {'X', 'D', 'A', 'G', 'X', 'R', 'C', '1'};
+
+    /**
+     * Number of payload bytes carried by one payload block. 13 of the 15 free fields carry data;
+     * field 14 optionally references the next payload block of the chain and field 15 is unused.
+     */
+    public static final int CHUNK_BYTES = 13 * 32;
+
+    /**
+     * Maximum number of payload blocks in one chain. The transaction block references only the
+     * head of the chain, so this is a protocol policy bound (payload size), not a block field
+     * limit. 64 chunks allow a 26 KB envelope, enough for typical Solidity deployments.
+     */
+    public static final int MAX_PAYLOAD_CHUNKS = 64;
+
+    /** Maximum serialized envelope size. */
+    public static final int MAX_ENVELOPE_BYTES = MAX_PAYLOAD_CHUNKS * CHUNK_BYTES;
+
+    /** Fixed size of the envelope header, followed by {@code data}. */
+    public static final int ENVELOPE_HEADER_BYTES = 80;
+
+    /** Minimum gas a transaction must be given (EVM base transaction cost is 21000). */
+    public static final long MIN_GAS_LIMIT = 21_000L;
+
+    /** Default upper bound for a single transaction gas limit. */
+    public static final long DEFAULT_MAX_GAS_LIMIT = 10_000_000L;
+
+    /** The only gas price accepted by XRC v1 (gas is a compute budget, the XDAG fee is charged by the ledger). */
+    public static final long GAS_PRICE = 0L;
+
+    /** Size of the envelope commitment stored in the remark. */
+    public static final int REMARK_HASH_BYTES = 24;
+
+    /** XRC operation codes stored in the remark. */
+    public static final byte OP_CREATE = 1;
+    public static final byte OP_CALL = 2;
+
+    // Contract state key prefixes (RocksDB "CONTRACT" database).
+    public static final byte STATE_ACCOUNT = 0x01;
+    public static final byte STATE_STORAGE = 0x02;
+    public static final byte STATE_RECEIPT = 0x03;
+    public static final byte STATE_JOURNAL = 0x04;
+    public static final byte STATE_META = 0x05;
+}

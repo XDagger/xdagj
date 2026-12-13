@@ -71,4 +71,16 @@ public interface AddressStore extends XdagLifecycle {
     UInt64 getExecutedNonceNum(byte[] address);
 
     void updateExcutedNonceNum(byte[] address,boolean addOrSubstract);
+
+    /**
+     * Returns the balance of an address in the native XDAG ledger unit without the lossy
+     * {@code XAmount} decimal round trip, or {@code null} when the address does not exist.
+     */
+    UInt64 getBalanceRaw(byte[] address);
+
+    /**
+     * Sets the balance of an address in the native XDAG ledger unit, creating the address entry
+     * when needed.
+     */
+    void setBalanceRaw(byte[] address, UInt64 balance);
 }

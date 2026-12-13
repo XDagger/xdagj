@@ -194,4 +194,21 @@ public class AddressStoreImpl implements AddressStore {
         }
         addressSource.put(key,now.toBytes().toArray());
     }
+
+    @Override
+    public UInt64 getBalanceRaw(byte[] address) {
+        byte[] data = addressSource.get(BytesUtils.merge(ADDRESS, address));
+        return data == null ? null : UInt64.fromBytes(Bytes.wrap(data));
+    }
+
+    @Override
+    public void setBalanceRaw(byte[] address, UInt64 balance) {
+        if (address.length != ADDRESS_SIZE) {
+            throw new IllegalArgumentException("address must be " + ADDRESS_SIZE + " bytes");
+        }
+        if (addressSource.get(BytesUtils.merge(ADDRESS, address)) == null) {
+            addAddress(address);
+        }
+        addressSource.put(BytesUtils.merge(ADDRESS, address), balance.toBytes().toArray());
+    }
 }

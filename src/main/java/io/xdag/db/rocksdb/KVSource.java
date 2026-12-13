@@ -59,4 +59,20 @@ public interface KVSource<K, V> {
 
     List<Pair<byte[], byte[]>> prefixKeyAndValueLookup(byte[] key);
 
+    /**
+     * Applies a set of puts and deletes. Implementations backed by a transactional store should
+     * execute the whole set atomically; the default implementation applies operations one by one.
+     */
+    default void writeBatch(java.util.Map<K, V> puts, java.util.Collection<K> deletes) {
+        if (deletes != null) {
+            for (K key : deletes) {
+                delete(key);
+            }
+        }
+        if (puts != null) {
+            for (java.util.Map.Entry<K, V> entry : puts.entrySet()) {
+                put(entry.getKey(), entry.getValue());
+            }
+        }
+    }
 }

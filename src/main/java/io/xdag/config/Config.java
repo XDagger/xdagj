@@ -152,6 +152,11 @@ public interface Config {
      */
     FundSpec getFundSpec();
 
+    /**
+     * Get the XRC smart contract configuration.
+     */
+    XrcSpec getXrcSpec();
+
     String getNodeTag();
 
 }
