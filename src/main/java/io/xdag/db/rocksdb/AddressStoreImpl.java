@@ -170,12 +170,9 @@ public class AddressStoreImpl implements AddressStore {
     public UInt64 getExecutedNonceNum(byte[] address) {
         byte[] key = BytesUtils.merge(EXECUTED_NONCE_NUM, address);
         byte[] processedTxNonce = addressSource.get(key);
-        if(processedTxNonce == null){
-            addressSource.put(key,UInt64.ZERO.toBytes().toArray());
-            return UInt64.ZERO;
-        } else {
-            return UInt64.fromBytes(Bytes.wrap(processedTxNonce));
-        }
+        // Read-only: a missing nonce is zero. Writing the default here would make every read
+        // (including RPC reads) mutate the database.
+        return processedTxNonce == null ? UInt64.ZERO : UInt64.fromBytes(Bytes.wrap(processedTxNonce));
     }
 
     @Override

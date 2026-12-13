@@ -47,6 +47,17 @@ that they may execute the EVM in a transient state overlay (nothing is persisted
 `address` accepts a 20-byte Base58Check XDAG address or `0x` + 40 hex characters.
 `txHash` accepts `0x` + 64 hex characters or a 32-byte Base58Check string.
 
+Read-only guarantees and gas defaults:
+
+- `xdag_callContract`, `xdag_getContractAccount`, `xdag_getContractCode` and
+  `xdag_getContractStorage` never write to the address or contract databases, even on a cache miss.
+- `xdag_callContract` is capped at 1,000,000 gas because it is unauthenticated;
+  `xdag_estimateContractGas` uses the per-transaction cap (10,000,000 gas) so larger deployments
+  can still be estimated.
+- For `xdag_personal_deployContract` / `xdag_personal_callContract`, a blank `gasPrice` (or `"0"`)
+  means "use `xdag_gasPrice.suggestedGasPrice`". A zero bid can never be valid because the base
+  fee is positive.
+
 Examples:
 
 ```bash

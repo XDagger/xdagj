@@ -1098,6 +1098,16 @@ public class XrcEngine {
      * charged, so the sender balance only matters for a non-zero call value.
      */
     public XrcExecutionResult call(Bytes from20, Bytes to20, Bytes data, long gas, long value, boolean create) {
+        return call(from20, to20, data, gas, value, create, XrcConstants.READ_ONLY_GAS_CAP);
+    }
+
+    /**
+     * Read-only call with an explicit gas cap. Gas estimation uses the per-transaction cap rather
+     * than the unauthenticated read-only cap so that deployments above 1,000,000 gas can be
+     * estimated.
+     */
+    public XrcExecutionResult call(Bytes from20, Bytes to20, Bytes data, long gas, long value,
+                                   boolean create, long gasCap) {
         if (!readOnlySlots.tryAcquire()) {
             return XrcExecutionResult.failed("node is busy executing read-only contract calls", null);
         }
@@ -1111,9 +1121,8 @@ public class XrcEngine {
                 return XrcExecutionResult.failed("sender must be 20 bytes", null);
             }
             long nonce = Math.max(1, ledger.getNonce(sender) + 1);
-            long gasLimit = gas <= 0
-                    ? XrcConstants.READ_ONLY_GAS_CAP
-                    : Math.min(gas, XrcConstants.READ_ONLY_GAS_CAP);
+            long effectiveCap = Math.max(1L, Math.min(gasCap, PROTOCOL_MAX_GAS_LIMIT));
+            long gasLimit = gas <= 0 ? effectiveCap : Math.min(gas, effectiveCap);
             XrcEnvelope envelope;
             try {
                 long price = Math.max(1L, getBaseFee());

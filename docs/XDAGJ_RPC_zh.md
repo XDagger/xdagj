@@ -47,6 +47,15 @@
 `address` 接受 20 字节 Base58Check 的 XDAG 地址，或 `0x` + 40 个十六进制字符。
 `txHash` 接受 `0x` + 64 个十六进制字符，或 32 字节 Base58Check 字符串。
 
+只读保证与 gas 默认值：
+
+- `xdag_callContract`、`xdag_getContractAccount`、`xdag_getContractCode`、
+  `xdag_getContractStorage` 即使在缓存未命中时也不会写入地址库或合约库。
+- `xdag_callContract` 是未认证接口，因此 gas 上限为 1,000,000；`xdag_estimateContractGas`
+  使用单笔交易上限（10,000,000 gas），因此更大的部署仍可估算。
+- `xdag_personal_deployContract` / `xdag_personal_callContract` 中，`gasPrice` 为空（或 `"0"`）
+  表示使用 `xdag_gasPrice.suggestedGasPrice`。由于 base fee 恒为正，零出价永远不可能有效。
+
 示例：
 
 ```bash
