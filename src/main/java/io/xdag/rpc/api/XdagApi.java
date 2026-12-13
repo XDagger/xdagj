@@ -219,4 +219,57 @@ public interface XdagApi extends XdagLifecycle {
     String xdag_netType();
 
     Object xdag_syncing();
+
+    // ------------------------------------------------------------------
+    // XRC smart contracts
+    // ------------------------------------------------------------------
+
+    /**
+     * Returns the smart contract subsystem status: activation height, chain id, EVM version,
+     * state digest and payload limits.
+     */
+    java.util.Map<String, Object> xdag_xrcStatus();
+
+    /**
+     * Returns the deployed code of a contract as a hex string (empty when the address holds no
+     * code).
+     */
+    String xdag_getContractCode(String address) throws AddressFormatException;
+
+    /**
+     * Returns the 32-byte storage slot of a contract as a hex string (zero when unset).
+     */
+    String xdag_getContractStorage(String address, String key) throws AddressFormatException;
+
+    /**
+     * Returns the contract account record (nonce, code size, existence) and its ledger balance in
+     * native units.
+     */
+    java.util.Map<String, Object> xdag_getContractAccount(String address) throws AddressFormatException;
+
+    /**
+     * Executes a read-only contract call (equivalent to {@code eth_call}) without touching state.
+     */
+    java.util.Map<String, Object> xdag_callContract(String from, String to, String data, String gas, String value);
+
+    /**
+     * Returns the persisted XRC receipt of a contract transaction.
+     */
+    java.util.Map<String, Object> xdag_getXrcReceipt(String txHash);
+
+    /**
+     * Estimates the gas needed by a contract call.
+     */
+    String xdag_estimateContractGas(String from, String to, String data, String value);
+
+    /**
+     * Deploys a contract using the node wallet default key. The passphrase unlocks the wallet.
+     */
+    ProcessResponse xdag_personal_deployContract(String initCodeHex, String gas, String value, String passphrase);
+
+    /**
+     * Calls a contract using the node wallet default key. The passphrase unlocks the wallet.
+     */
+    ProcessResponse xdag_personal_callContract(String address, String dataHex, String gas, String value,
+                                               String passphrase);
 }

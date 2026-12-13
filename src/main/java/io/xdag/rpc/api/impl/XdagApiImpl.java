@@ -46,6 +46,14 @@ import io.xdag.rpc.api.XdagApi;
 import io.xdag.utils.BasicUtils;
 import io.xdag.utils.BytesUtils;
 import io.xdag.utils.WalletUtils;
+import io.xdag.xrc.XrcAccount;
+import io.xdag.xrc.XrcEngine;
+import io.xdag.xrc.XrcExecutionResult;
+import io.xdag.xrc.XrcLedger;
+import io.xdag.xrc.XrcLog;
+import io.xdag.xrc.XrcReceipt;
+import io.xdag.xrc.XrcService;
+import io.xdag.xrc.XrcValidationException;
 import io.xdag.utils.exception.XdagOverFlowException;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
@@ -59,8 +67,10 @@ import org.bouncycastle.util.encoders.Hex;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.ArrayList;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -1042,6 +1052,295 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
                     s.isSyncDone);
         }
 
+    }
+
+
+    // ------------------------------------------------------------------
+    // XRC smart contract RPC
+    // ------------------------------------------------------------------
+
+    @Override
+    public Map<String, Object> xdag_xrcStatus() {
+        XrcEngine engine = kernel.getXrcEngine();
+        Map<String, Object> status = new LinkedHashMap<>();
+        if (engine == null) {
+            status.put("enabled", false);
+            status.put("reason", "XRC is disabled in the node configuration");
+            return status;
+        }
+        status.putAll(engine.getStatus());
+        status.put("addressFormat", "contract addresses are 20-byte XDAG base58 addresses or 0x-prefixed hex");
+        return status;
+    }
+
+    @Override
+    public String xdag_getContractCode(String address) throws AddressFormatException {
+        XrcEngine engine = requireXrc();
+        Bytes contract = parseContractAddress(address);
+        return engine.getCode(contract).toHexString();
+    }
+
+    @Override
+    public String xdag_getContractStorage(String address, String key) throws AddressFormatException {
+        XrcEngine engine = requireXrc();
+        Bytes contract = parseContractAddress(address);
+        byte[] slot = parseBytes32(key);
+        io.xdag.evm.DataWord value = engine.getStorage(contract, Bytes32.wrap(slot));
+        return (value == null ? Bytes32.ZERO : value.getData()).toHexString();
+    }
+
+    @Override
+    public Map<String, Object> xdag_getContractAccount(String address) throws AddressFormatException {
+        XrcEngine engine = requireXrc();
+        Bytes contract = parseContractAddress(address);
+        XrcAccount account = engine.getAccount(contract);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("address", Base58.encodeCheck(contract));
+        result.put("exists", account != null);
+        result.put("nonce", account == null ? 0 : account.getNonce());
+        result.put("codeSize", account == null ? 0 : account.getCode().length);
+        result.put("balanceNative", engine.getLedger().getBalance(contract).toString());
+        result.put("ledgerNonce", engine.getLedger().getNonce(contract));
+        return result;
+    }
+
+    @Override
+    public Map<String, Object> xdag_callContract(String from, String to, String data, String gas, String value) {
+        XrcEngine engine = requireXrc();
+        try {
+            Bytes sender = from == null || from.isBlank() ? Bytes.wrap(new byte[20]) : parseContractAddress(from);
+            Bytes contract = parseContractAddress(to);
+            Bytes callData = data == null || data.isBlank() ? Bytes.EMPTY : parseHex(data);
+            long gasLimit = gas == null || gas.isBlank() ? engine.getMaxGasLimit() : Long.parseLong(gas.trim());
+            long callValue = value == null || value.isBlank() ? 0L : XrcEngine.parseNative(value).longValueExact();
+            XrcExecutionResult result = engine.call(sender, contract, callData, gasLimit, callValue, false);
+            return toCallResult(result);
+        } catch (AddressFormatException e) {
+            throw new IllegalArgumentException("invalid address: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public Map<String, Object> xdag_getXrcReceipt(String txHash) {
+        XrcEngine engine = requireXrc();
+        XrcReceipt receipt = engine.getReceipt(parseTxHash(txHash));
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (receipt == null) {
+            result.put("found", false);
+            return result;
+        }
+        result.put("found", true);
+        result.put("txHash", Bytes.wrap(receipt.getTxHash()).toHexString());
+        result.put("blockHash", Bytes.wrap(receipt.getBlockHash()).toHexString());
+        result.put("mainHeight", receipt.getMainHeight());
+        result.put("sender", Bytes.wrap(receipt.getSender()).toHexString());
+        result.put("contract", Bytes.wrap(receipt.getContract()).toHexString());
+        result.put("contractAddress", Base58.encodeCheck(receipt.getContract()));
+        result.put("op", receipt.getOp() == null ? "" : receipt.getOp().name());
+        result.put("success", receipt.isSuccess());
+        result.put("gasUsed", receipt.getGasUsed());
+        result.put("valueNative", receipt.getValue());
+        result.put("returnData", receipt.getReturnData().toHexString());
+        result.put("error", receipt.getError());
+        List<Map<String, Object>> logs = new ArrayList<>();
+        for (XrcLog log : receipt.getLogs()) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("address", log.getAddress().toHexString());
+            List<String> topics = new ArrayList<>();
+            for (Bytes topic : log.getTopics()) {
+                topics.add(topic.toHexString());
+            }
+            entry.put("topics", topics);
+            entry.put("data", log.getData().toHexString());
+            logs.add(entry);
+        }
+        result.put("logs", logs);
+        return result;
+    }
+
+    @Override
+    public String xdag_estimateContractGas(String from, String to, String data, String value) {
+        XrcEngine engine = requireXrc();
+        try {
+            Bytes sender = from == null || from.isBlank() ? Bytes.wrap(new byte[20]) : parseContractAddress(from);
+            Bytes contract = parseContractAddress(to);
+            Bytes callData = data == null || data.isBlank() ? Bytes.EMPTY : parseHex(data);
+            long callValue = value == null || value.isBlank() ? 0L : XrcEngine.parseNative(value).longValueExact();
+            XrcExecutionResult result = engine.call(sender, contract, callData, engine.getMaxGasLimit(), callValue, false);
+            if (!result.isSuccess()) {
+                throw new IllegalStateException("contract call failed: " + result.getError());
+            }
+            long estimate = result.getGasUsed() + result.getGasUsed() / 8 + 5000;
+            return Long.toString(Math.min(estimate, engine.getMaxGasLimit()));
+        } catch (AddressFormatException e) {
+            throw new IllegalArgumentException("invalid address: " + e.getMessage(), e);
+        }
+    }
+
+
+    @Override
+    public ProcessResponse xdag_personal_deployContract(String initCodeHex, String gas, String value,
+                                                        String passphrase) {
+        ProcessResponse result = ProcessResponse.builder().code(SUCCESS).build();
+        checkPassword(passphrase, result);
+        if (result.getCode() != SUCCESS) {
+            return result;
+        }
+        try {
+            XrcEngine engine = requireXrc();
+            XrcService service = new XrcService(kernel);
+            ECKeyPair key = kernel.getWallet().getDefKey();
+            byte[] sender = toBytesAddress(key).toArray();
+            UInt64 nonce = kernel.getAddressStore().getTxQuantity(sender).add(UInt64.ONE);
+            long gasLimit = gas == null || gas.isBlank() ? engine.getMaxGasLimit() : Long.parseLong(gas.trim());
+            long nativeValue = value == null || value.isBlank() ? 0L : XrcEngine.parseNative(value).longValueExact();
+            XrcService.Submission submission = service.deploy(key, nonce, gasLimit, nativeValue,
+                    parseHex(initCodeHex).toArray(), XAmount.ZERO);
+            if (!service.submit(submission)) {
+                return ProcessResponse.builder().code(ERR_XDAG_PARAM)
+                        .errMsg("contract deployment transaction was rejected by the local chain").build();
+            }
+            return ProcessResponse.builder().code(SUCCESS)
+                    .result(List.of(hash2Address(submission.getTransactionBlock().getHashLow()),
+                            Base58.encodeCheck(submission.getContractAddress()),
+                            submission.getTransactionBlock().getHashLow().toHexString()))
+                    .build();
+        } catch (XrcValidationException e) {
+            return ProcessResponse.builder().code(ERR_XDAG_PARAM).errMsg(e.getMessage()).build();
+        } catch (AddressFormatException e) {
+            return ProcessResponse.builder().code(ERR_XDAG_PARAM).errMsg(e.getMessage()).build();
+        }
+    }
+
+    @Override
+    public ProcessResponse xdag_personal_callContract(String address, String dataHex, String gas, String value,
+                                                      String passphrase) {
+        ProcessResponse result = ProcessResponse.builder().code(SUCCESS).build();
+        checkPassword(passphrase, result);
+        if (result.getCode() != SUCCESS) {
+            return result;
+        }
+        try {
+            XrcEngine engine = requireXrc();
+            Bytes contract = parseContractAddress(address);
+            XrcService service = new XrcService(kernel);
+            ECKeyPair key = kernel.getWallet().getDefKey();
+            byte[] sender = toBytesAddress(key).toArray();
+            UInt64 nonce = kernel.getAddressStore().getTxQuantity(sender).add(UInt64.ONE);
+            long gasLimit = gas == null || gas.isBlank() ? engine.getMaxGasLimit() : Long.parseLong(gas.trim());
+            long nativeValue = value == null || value.isBlank() ? 0L : XrcEngine.parseNative(value).longValueExact();
+            XrcService.Submission submission = service.call(key, nonce, contract,
+                    dataHex == null || dataHex.isBlank() ? new byte[0] : parseHex(dataHex).toArray(),
+                    gasLimit, nativeValue, XAmount.ZERO);
+            if (!service.submit(submission)) {
+                return ProcessResponse.builder().code(ERR_XDAG_PARAM)
+                        .errMsg("contract call transaction was rejected by the local chain").build();
+            }
+            return ProcessResponse.builder().code(SUCCESS)
+                    .result(List.of(hash2Address(submission.getTransactionBlock().getHashLow()),
+                            Base58.encodeCheck(contract),
+                            submission.getTransactionBlock().getHashLow().toHexString()))
+                    .build();
+        } catch (XrcValidationException e) {
+            return ProcessResponse.builder().code(ERR_XDAG_PARAM).errMsg(e.getMessage()).build();
+        } catch (AddressFormatException e) {
+            return ProcessResponse.builder().code(ERR_XDAG_PARAM).errMsg(e.getMessage()).build();
+        }
+    }
+
+    private XrcEngine requireXrc() {
+        XrcEngine engine = kernel.getXrcEngine();
+        if (engine == null) {
+            throw new IllegalStateException("XRC smart contracts are disabled on this node");
+        }
+        return engine;
+    }
+
+    private Map<String, Object> toCallResult(XrcExecutionResult result) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("success", result.isSuccess());
+        map.put("gasUsed", result.getGasUsed());
+        map.put("returnData", result.getReturnData().toHexString());
+        map.put("error", result.getError());
+        map.put("contract", result.getContractAddress().toHexString());
+        List<Map<String, Object>> logs = new ArrayList<>();
+        if (result.getReceipt() != null) {
+            for (XrcLog log : result.getReceipt().getLogs()) {
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("address", log.getAddress().toHexString());
+                List<String> topics = new ArrayList<>();
+                for (Bytes topic : log.getTopics()) {
+                    topics.add(topic.toHexString());
+                }
+                entry.put("topics", topics);
+                entry.put("data", log.getData().toHexString());
+                logs.add(entry);
+            }
+        }
+        map.put("logs", logs);
+        return map;
+    }
+
+    /**
+     * Accepts a 20-byte XDAG base58 address or 0x-prefixed / raw 40 character hex.
+     */
+    public static Bytes parseContractAddress(String address) throws AddressFormatException {
+        if (address == null || address.isBlank()) {
+            throw new AddressFormatException("address cannot be empty");
+        }
+        String trimmed = address.trim();
+        if (trimmed.startsWith("0x") || trimmed.startsWith("0X")) {
+            Bytes bytes = Bytes.fromHexString(trimmed);
+            if (bytes.size() != 20) {
+                throw new AddressFormatException("contract address must be 20 bytes");
+            }
+            return bytes;
+        }
+        if (trimmed.length() == 40 && trimmed.chars().allMatch(c -> Character.digit(c, 16) >= 0)) {
+            return Bytes.fromHexString("0x" + trimmed);
+        }
+        Bytes bytes = WalletUtils.fromBase58(trimmed);
+        if (bytes.size() != 20) {
+            throw new AddressFormatException("contract address must be 20 bytes");
+        }
+        return bytes;
+    }
+
+    private static Bytes parseHex(String value) {
+        String trimmed = value.trim();
+        if (!trimmed.startsWith("0x") && !trimmed.startsWith("0X")) {
+            trimmed = "0x" + trimmed;
+        }
+        return Bytes.fromHexString(trimmed);
+    }
+
+    private static byte[] parseBytes32(String value) {
+        Bytes bytes = parseHex(value);
+        if (bytes.size() > 32) {
+            throw new IllegalArgumentException("storage key must be at most 32 bytes");
+        }
+        byte[] out = new byte[32];
+        System.arraycopy(bytes.toArray(), 0, out, 32 - bytes.size(), bytes.size());
+        return out;
+    }
+
+    private static Bytes32 parseTxHash(String txHash) {
+        if (txHash == null || txHash.isBlank()) {
+            throw new IllegalArgumentException("transaction hash cannot be empty");
+        }
+        String trimmed = txHash.trim();
+        if (trimmed.startsWith("0x") || trimmed.startsWith("0X") || trimmed.length() == 64) {
+            Bytes bytes = parseHex(trimmed);
+            if (bytes.size() != 32) {
+                throw new IllegalArgumentException("transaction hash must be 32 bytes");
+            }
+            return Bytes32.wrap(bytes);
+        }
+        byte[] decoded = Base58.decodeCheckToArray(trimmed);
+        if (decoded.length != 32) {
+            throw new IllegalArgumentException("transaction hash must be 32 bytes");
+        }
+        return Bytes32.wrap(decoded);
     }
 
     static class SyncingResult {

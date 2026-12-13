@@ -59,7 +59,16 @@ public class JsonRequestHandler implements JsonRpcRequestHandler {
             "xdag_getBlocksByNumber",
             "xdag_getTransactionByHash",
             "xdag_getBalanceByNumber",
-            "xdag_poolConfig"
+            "xdag_poolConfig",
+            "xdag_xrcStatus",
+            "xdag_getContractCode",
+            "xdag_getContractStorage",
+            "xdag_getContractAccount",
+            "xdag_callContract",
+            "xdag_getXrcReceipt",
+            "xdag_estimateContractGas",
+            "xdag_personal_deployContract",
+            "xdag_personal_callContract"
     );
 
     private final XdagApi xdagApi;
@@ -194,6 +203,68 @@ public class JsonRequestHandler implements JsonRpcRequestHandler {
                     yield xdagApi.xdag_getBalanceByNumber(params[0].toString());
                 }
                 case "xdag_poolConfig" -> xdagApi.xdag_poolConfig();
+                case "xdag_xrcStatus" -> xdagApi.xdag_xrcStatus();
+                case "xdag_getContractCode" -> {
+                    validateParams(params, "Missing contract address parameter");
+                    yield xdagApi.xdag_getContractCode(params[0].toString());
+                }
+                case "xdag_getContractStorage" -> {
+                    validateParams(params, "Missing contract address parameter");
+                    if (params.length < 2 || params[1] == null) {
+                        throw JsonRpcException.invalidParams("Missing storage slot parameter");
+                    }
+                    yield xdagApi.xdag_getContractStorage(params[0].toString(), params[1].toString());
+                }
+                case "xdag_getContractAccount" -> {
+                    validateParams(params, "Missing contract address parameter");
+                    yield xdagApi.xdag_getContractAccount(params[0].toString());
+                }
+                case "xdag_callContract" -> {
+                    if (params == null || params.length < 2 || params[1] == null
+                            || params[1].toString().trim().isEmpty()) {
+                        throw JsonRpcException.invalidParams("Missing contract address parameter");
+                    }
+                    yield xdagApi.xdag_callContract(
+                            params[0] == null ? null : params[0].toString(),
+                            params[1] == null ? null : params[1].toString(),
+                            params.length > 2 && params[2] != null ? params[2].toString() : "",
+                            params.length > 3 && params[3] != null ? params[3].toString() : "",
+                            params.length > 4 && params[4] != null ? params[4].toString() : "0");
+                }
+                case "xdag_getXrcReceipt" -> {
+                    validateParams(params, "Missing transaction hash parameter");
+                    yield xdagApi.xdag_getXrcReceipt(params[0].toString());
+                }
+                case "xdag_personal_deployContract" -> {
+                    if (params == null || params.length < 2 || params[0] == null) {
+                        throw JsonRpcException.invalidParams("Missing init code or passphrase");
+                    }
+                    yield xdagApi.xdag_personal_deployContract(params[0].toString(),
+                            params.length > 1 && params[1] != null ? params[1].toString() : "",
+                            params.length > 2 && params[2] != null ? params[2].toString() : "0",
+                            params.length > 3 && params[3] != null ? params[3].toString() : "");
+                }
+                case "xdag_personal_callContract" -> {
+                    if (params == null || params.length < 2 || params[0] == null) {
+                        throw JsonRpcException.invalidParams("Missing contract address or passphrase");
+                    }
+                    yield xdagApi.xdag_personal_callContract(params[0].toString(),
+                            params.length > 1 && params[1] != null ? params[1].toString() : "",
+                            params.length > 2 && params[2] != null ? params[2].toString() : "",
+                            params.length > 3 && params[3] != null ? params[3].toString() : "0",
+                            params.length > 4 && params[4] != null ? params[4].toString() : "");
+                }
+                case "xdag_estimateContractGas" -> {
+                    if (params == null || params.length < 2 || params[1] == null
+                            || params[1].toString().trim().isEmpty()) {
+                        throw JsonRpcException.invalidParams("Missing contract address parameter");
+                    }
+                    yield xdagApi.xdag_estimateContractGas(
+                            params[0] == null ? null : params[0].toString(),
+                            params[1] == null ? null : params[1].toString(),
+                            params.length > 2 && params[2] != null ? params[2].toString() : "",
+                            params.length > 3 && params[3] != null ? params[3].toString() : "0");
+                }
 
                 default -> throw JsonRpcException.methodNotFound(method);
             };
