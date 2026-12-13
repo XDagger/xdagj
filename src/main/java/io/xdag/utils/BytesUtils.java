@@ -448,4 +448,119 @@ public class BytesUtils {
     public static UnsignedLong long2UnsignedLong(long number) {
         return UnsignedLong.valueOf(toHexString((ByteBuffer.allocate(8).putLong(number).array())),16);
     }
+
+    /** Shared empty byte array constant. */
+    public static final byte[] EMPTY_BYTE_ARRAY = new byte[0];
+
+    /**
+     * Returns the input or an empty array when the input is {@code null}.
+     */
+    public static byte[] nullToEmpty(byte[] input) {
+        return input == null ? EMPTY_BYTE_ARRAY : input;
+    }
+
+    /**
+     * Removes leading zero bytes from the given array (keeping at least one byte).
+     */
+    public static byte[] stripLeadingZeroes(byte[] value) {
+        if (value == null || value.length == 0) {
+            return EMPTY_BYTE_ARRAY;
+        }
+        int i = 0;
+        while (i < value.length && value[i] == 0) {
+            i++;
+        }
+        if (i == value.length) {
+            return new byte[] {0};
+        }
+        if (i == 0) {
+            return value;
+        }
+        byte[] out = new byte[value.length - i];
+        System.arraycopy(value, i, out, 0, out.length);
+        return out;
+    }
+
+    /**
+     * Reads the {@code index}-th 32-byte word of {@code data}.
+     */
+    public static byte[] parseWord(byte[] data, int index) {
+        return parseWord(data, 0, index);
+    }
+
+    /**
+     * Reads the {@code index}-th 32-byte word of {@code data} starting at {@code offset}.
+     * Short input is right-padded with zero bytes (EVM calldata semantics).
+     */
+    public static byte[] parseWord(byte[] data, int offset, int index) {
+        byte[] out = new byte[32];
+        int start = offset + index * 32;
+        if (data == null || start >= data.length) {
+            return out;
+        }
+        int len = Math.min(32, data.length - start);
+        System.arraycopy(data, start, out, 0, len);
+        return out;
+    }
+
+    /**
+     * Returns the input or an empty {@link Bytes} when the input is {@code null}.
+     */
+    public static Bytes nullToEmpty(Bytes input) {
+        return input == null ? Bytes.EMPTY : input;
+    }
+
+    /**
+     * Copies {@code length} bytes from {@code data} starting at {@code offset}, right-padding
+     * with zero bytes when the requested range exceeds the input (EVM calldata semantics).
+     */
+    public static byte[] parseBytes(byte[] data, int offset, int length) {
+        byte[] out = new byte[Math.max(0, length)];
+        if (data == null || offset >= data.length) {
+            return out;
+        }
+        int start = Math.max(0, offset);
+        int copy = Math.min(out.length, data.length - start);
+        if (copy > 0) {
+            System.arraycopy(data, start, out, 0, copy);
+        }
+        return out;
+    }
+
+    /**
+     * Number of leading zero bits in the given byte array.
+     */
+    public static int numberOfLeadingZeros(byte[] bytes) {
+        int count = 0;
+        for (byte b : bytes) {
+            if (b == 0) {
+                count += 8;
+            } else {
+                count += Integer.numberOfLeadingZeros(b & 0xff) - 24;
+                break;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * Converts an unsigned big-endian byte array to a positive BigInteger.
+     */
+    public static BigInteger bytesToBigInteger(byte[] bytes) {
+        return bytes == null || bytes.length == 0 ? BigInteger.ZERO : new BigInteger(1, bytes);
+    }
+
+    /**
+     * Hex representation of a single byte, without prefix.
+     */
+    public static String toHexString(byte b) {
+        return String.format("%02x", b & 0xff);
+    }
+
+    /**
+     * Alias of {@link #hexStringToBytes(String)} kept for compatibility with the EVM code.
+     */
+    public static byte[] fromHexString(String hex) {
+        return hexStringToBytes(hex);
+    }
 }
