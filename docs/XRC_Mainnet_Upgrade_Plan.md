@@ -20,6 +20,7 @@
 | Can it be rolled back unilaterally | Yes before activation; **no after activation** (contract state is already written to local databases, and a unilateral rollback would fork away from the network) |
 | Minimum upgrade version | `v1.0.0` (the version this document corresponds to) |
 | Network capability flag | `SMART_CONTRACT` (advertised during the handshake, to make unupgraded nodes easier to spot) |
+| Gas model | User gas bids plus a deterministic base fee; no protocol minimum gas fee; per-main-block aggregate gas limit |
 
 **Conclusion: the whole network must complete the node upgrade before the activation height, otherwise unupgraded nodes will leave the main chain at the activation height.**
 
@@ -36,13 +37,23 @@ The following parameters enter the transaction validity/execution path; **any no
 | `xrc.chainId` | `22596` | Replay protection |
 | `xrc.abortHeight` | `-1` | **Must be -1 on mainnet**; only testnet may set it |
 | EVM version | `byzantium+constantinople` | Code constant `XrcEngine.EVM_VERSION` |
-| Protocol gas cap | `10,000,000` | Code constant, **not configurable** |
+| Block gas limit | `30,000,000` | Code constant, **not configurable**; aggregate over all contract transactions of a main block |
+| Block gas target | `15,000,000` | Code constant; base fee is unchanged at the target |
+| Initial base fee | `200` native units/gas | Code constant at activation (about 0.000978 XDAG per 21,000 gas) |
+| Base fee change | `12.5%` per block (`1/8`) | Code constant |
+| Min / max base fee | `0` / `10,000,000` native units/gas | Code constants; there is **no minimum gas fee** |
+| Payload gas surcharge | `5,000` gas per payload block | Code constant |
+| Per-transaction gas cap | `10,000,000` | Code constant, **not configurable** |
 | Protocol payload cap | `64` blocks (26 KB) | Code constant, **not configurable** |
 
 `xrc.maxGasLimit` / `xrc.maxPayloadChunks` are **local policy** (wallet/API limits), and the code
 clamps them to the protocol constants respectively; even if an operator configures them smaller, the
 node still validates transactions against the protocol caps, so no consensus divergence arises. The
 release configuration should still use `10000000` / `64` uniformly, to make operational comparison easier.
+
+The gas market state (`baseFee`, per-height `baseFee/<height>` and `gasUsed/<height>`) is consensus
+state stored in the `CONTRACT` database. It is restored on reorganization, but it is not part of the
+state digest; cross-node consistency is verified through `xdag_gasPrice` and monitoring.
 
 The release must provide **checksummed configuration files** (for example `xdag-mainnet.conf.sha256`)
 and publish them in the upgrade announcement. When a node starts, it is recommended to compare the
@@ -221,6 +232,8 @@ Confirm:
 | `activationHeight=-1` | Configuration not updated | Check the release configuration |
 | Receiving `NO_PARENT` where the parent block is a payload | Local version too old | Upgrade to v1.0.0+ |
 | `stateDigest` differs from other nodes | Inconsistent configuration parameters / an unupgraded node has joined | Compare the §2 parameters; check peer versions |
+| `baseFee` differs from other nodes | Different block gas usage / non-XRC node | Compare `xdag_gasPrice` and block heights |
+| Contract transactions fail with "block gas limit exceeded" | Miner packed more gas than the block budget | Repack; monitor block gas usage |
 | Many `rejected: insufficient balance` | Wallet not building transactions with the new fee | Upgrade the wallet/use `XrcService` |
 | `CONTRACT` open failure at startup | Disk/permissions | Check storeDir permissions and disk space |
 
@@ -237,9 +250,12 @@ Confirm:
    (`applyBlock`) and does not change the PoW computation.
 4. **Revenue**: contract transaction fees still enter main blocks under the existing rules, and miner
    revenue grows with contract transaction volume.
-5. **Recommendation**: at main-chain height `H - 1000`, confirm that pool node versions,
-   `xdag_xrcStatus` and peer connections are normal; arrange on-call staffing for the first 100 main
-   blocks after `H`.
+5. **Gas-aware packing**: the block gas limit is `30,000,000`; pack contract transactions within the
+   remaining budget and prefer higher `gasPrice` bids. Transactions that do not fit fail
+   deterministically without a gas charge. Monitor `xdag_gasPrice.lastBlockGasUsed`.
+6. **Recommendation**: at main-chain height `H - 1000`, confirm that pool node versions,
+   `xdag_xrcStatus` / `xdag_gasPrice` and peer connections are normal; arrange on-call staffing for
+   the first 100 main blocks after `H`.
 
 ---
 
@@ -252,9 +268,10 @@ Confirm:
   - Use `XrcService` (Java) or build them yourself following §3/§4/§6 of
     [XRC_Smart_Contracts.md](XRC_Smart_Contracts.md);
   - nonce = the account's current `txQuantity + 1`;
-  - fee: `headerFee = chunkCount × MIN_GAS`, output count = 2;
+  - fee: there is no flat ledger fee; bid `gasPrice >= baseFee` and pay `gasUsed × gasPrice`;
   - contract address = `keccak256(rlp(sender, txNonce))[12:]` (note XDAG's nonce semantics, see spec §7);
-  - amount unit = native units (1 XDAG = 2^32), see spec §5.
+  - amount unit = native units (1 XDAG = 2^32), see spec §5;
+  - use `xdag_gasPrice` to obtain `baseFee` / `suggestedGasPrice` / the block gas limit.
 - Transaction confirmation: submit the payload chain first (tail→head), then the transaction block;
   after it is referenced by a main block, query the execution result with `xdag_getXrcReceipt`.
 
@@ -320,6 +337,8 @@ Confirm:
 |---|---|---|
 | Node version / capability | Handshake information | A peer without `SMART_CONTRACT` appears after mainnet `H` |
 | `xdag_xrcStatus.stateDigest` | RPC | Differs from other nodes |
+| `xdag_gasPrice.baseFee` | RPC | Differs from other nodes |
+| `lastBlockGasUsed` / block gas limit | RPC | Persistently above the target / frequent "block gas limit exceeded" failures |
 | Difference between `lastAppliedHeight` and main-chain height | RPC | > 10 main blocks |
 | `CONTRACT` database size/write latency | System monitoring | Sudden growth or write latency > 500ms |
 | XRC failure rate (receipt.success=false) | Receipt sampling/indexing | Persistently > 30% |
@@ -332,6 +351,16 @@ for url in http://node1:10001 http://node2:10001 http://node3:10001; do
   curl -s "$url" -H 'Content-Type: application/json' \
     -d '{"jsonrpc":"2.0","id":1,"method":"xdag_xrcStatus","params":[]}' \
   | jq -r '.result.stateDigest + "  " + (.result.lastAppliedHeight|tostring) + "  " + "'"$url"'"'
+done | sort
+```
+
+Base-fee comparison:
+
+```bash
+for url in http://node1:10001 http://node2:10001 http://node3:10001; do
+  curl -s "$url" -H 'Content-Type: application/json' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"xdag_gasPrice","params":[]}' \
+  | jq -r '(.result.baseFee|tostring) + "  " + (.result.blockGasLimit|tostring) + "  " + "'"$url"'"'
 done | sort
 ```
 

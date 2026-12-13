@@ -197,29 +197,34 @@ xdager@localhost xdag_full_node % ./xdag.sh --version
 xdag> xrc status
 xdag> xrc code <address>
 xdag> xrc storage <address> <slot>
-xdag> xrc deploy <initCodeHex> [gas] [value]
-xdag> xrc call <address> <dataHex> [gas] [value]
+xdag> xrc deploy <initCodeHex> [gas] [gasPrice] [value]
+xdag> xrc call <address> <dataHex> [gas] [gasPrice] [value]
 xdag> xrc receipt <txHash>
 ```
 
-- `deploy` 打印交易哈希、预测的合约地址、使用的 nonce 和 gas 上限。`call` 打印交易哈希和目标合约。
-- `value` 以原生账本单位表示（`1 XDAG = 4294967296`）。gas 是计算预算；
-  XDAG 交易手续费由账本收取（参见规范）。
-- `receipt` 接受带 `0x` 前缀的 32 字节交易哈希，并打印执行是否成功、gas 消耗、返回数据、
-  合约地址和日志。
+- `deploy` 打印交易哈希、预测的合约地址、nonce、gas 上限与 gas 出价；`call` 打印交易哈希、
+  目标合约与 gas 出价。
+- `gasPrice` 是原生单位/gas 的出价；省略时使用 `xdag_gasPrice` 的建议值。消耗的 gas 支付给主块矿工；
+  没有协议最低 gas 费。`value` 使用原生账本单位（`1 XDAG = 4294967296`）。
+- `receipt` 接受带 `0x` 前缀的 32 字节交易哈希，并打印执行是否成功、gasUsed、gasPrice、feePaid、
+  返回数据、合约地址和日志。
 
 示例：部署一个运行时字节码返回 `42` 的合约，并调用它。
 
 ```text
-xdag> xrc deploy 600a600c600039600a6000f3602a60005260206000f3 1000000 0
+xdag> xrc deploy 600a600c600039600a6000f3602a60005260206000f3 1000000 250 0
 deployment submitted
   tx      : <base58 tx address>
   contract: <base58 contract address>
   nonce   : 1
   gasLimit: 1000000
+  gasPrice: 250 (native units per gas)
+  maxCost : <gasLimit * gasPrice> native units
 xdag> xrc receipt 0x<64 hex>
   success   : true
   gasUsed   : ...
+  gasPrice  : 250 native/gas
+  feePaid   : ... native units
 ```
 
 完整协议文档：[XRC 智能合约规范](XRC_Smart_Contracts_zh.md)。

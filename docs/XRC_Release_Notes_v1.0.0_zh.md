@@ -12,6 +12,10 @@
   运行在现有的 512 字节 XDAG 区块格式之上。
 - **合约部署与调用**：每笔交易可携带 26 KB 的 payload。字节码与 calldata 由链式 payload
   区块承载，这些区块由一笔普通账户交易引用；XDAG 区块签名对整笔操作进行认证。
+- **gas 市场**：用户以 `gasPrice`（原生单位/gas）竞价；确定性 base fee 根据每个主块的聚合 gas
+  用量调整；没有协议最低 gas 费；`gasUsed × gasPrice` 全部支付给主块矿工。
+- **主块聚合 gas 上限**：一个主块内所有合约交易共享 `30,000,000` gas 预算，`15,000,000` 目标驱动
+  base fee 调整。
 - **精确的价值记账**：合约余额使用 XDAG 原生账本单位（1 XDAG = 2^32 units），并与普通账户
   共用同一个 `ADDRESS` 数据库，因此合约转账不会丢失精度。
 - **重组安全**：每笔生效的合约交易都会写入 undo journal 与链式 state digest；主链回滚会
@@ -55,6 +59,7 @@ xrc.abortHeight = -1
 - `xdag_getContractCode`, `xdag_getContractStorage`, `xdag_getContractAccount`
 - `xdag_callContract`, `xdag_estimateContractGas`
 - `xdag_getXrcReceipt`
+- `xdag_gasPrice`
 - `xdag_personal_deployContract`, `xdag_personal_callContract`
 
 ## 新增 CLI 命令
@@ -63,14 +68,14 @@ xrc.abortHeight = -1
 xdag> xrc status
 xdag> xrc code <address>
 xdag> xrc storage <address> <slot>
-xdag> xrc deploy <initCodeHex> [gas] [value]
-xdag> xrc call <address> <dataHex> [gas] [value]
+xdag> xrc deploy <initCodeHex> [gas] [gasPrice] [value]
+xdag> xrc call <address> <dataHex> [gas] [gasPrice] [value]
 xdag> xrc receipt <txHash>
 ```
 
 ## 测试
 
-- 527 个自动化测试全部通过（`mvn -o test`），包括：
+- 540 个自动化测试全部通过（`mvn -o test`），包括：
   - 移植的 EVM opcode/precompile/transaction 测试套件（276 个测试）；
   - XRC envelope、payload 链、地址派生以及单元测试；
   - 端到端集成：部署、调用、存储、revert、out-of-gas、重组回滚、journal
@@ -79,7 +84,8 @@ xdag> xrc receipt <txHash>
 ## 已知限制（v1）
 
 - state digest 并不是共识区块头中的 state root（仅用作审计辅助）。
-- gas price 固定为零；XDAG 交易手续费由账本收取。
+- base fee 与每主块 gas 用量不计入状态摘要（通过 `xdag_gasPrice` 与监控审计）。
+- 矿工交易选择按最大 gas 出价排序，但尚未感知主块 gas 预算；不合格交易失败且不收费。
 - 每笔交易的 payload 上限为 64 个链式区块（26 KB）。
 - 1.0.0 之前的节点在激活后无法跟随主链。
 - 快照工具暂不包含 `CONTRACT` 数据库；请使用激活前的快照，或手动复制数据库。

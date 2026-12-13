@@ -82,7 +82,7 @@ big-endian header followed by variable-length data:
 | 2 | 2 | chainId | Mainnet `22596` / testnet `22597` / devnet `22598` |
 | 4 | 8 | nonce | Must equal the transaction block's `XDAG_FIELD_TRANSACTION_NONCE` |
 | 12 | 8 | gasLimit | Computation budget, `21,000 ~ 10,000,000` |
-| 20 | 8 | gasPrice | Must be `0` in v1 (the fee is collected by the XDAG ledger) |
+| 20 | 8 | gasPrice | Bid in native units per gas; must be positive and at least the base fee of the including block |
 | 28 | 8 | value | XDAG transferred with the call, unit see §5 |
 | 36 | 20 | sender | Must equal the 20-byte form of the transaction block's INPUT address |
 | 56 | 20 | to | Target contract for CALL; must be all zeros for CREATE |
@@ -134,23 +134,69 @@ This makes contract balances and ledger balances **bit-for-bit identical**, with
 error. `valueNative` / `balanceNative` in RPC are the decimal strings of that unit. The `decimals` of
 tokens such as ERC-20 are defined by the contract itself and are unrelated to the XDAG value unit.
 
-### 5.2 Gas semantics (v1)
+### 5.2 Gas market
 
-- `gasPrice` must be `0`; v1 does not implement bidding by gas.
-- `gasLimit` is a **computation budget**: the EVM charges according to the fixed `FeeSchedule`
-  (Byzantium/Constantinople); when the budget is exceeded the result is `out of gas`, the state is
-  rolled back and the receipt is marked as failed, but the transaction itself is still a valid XDAG transaction.
-- The XDAG ledger fee formula is unchanged:
-  `txFee = headerFee + MIN_GAS × outputCount`, where `MIN_GAS = 0.1 XDAG`.
-- When a wallet builds an XRC transaction it sets `headerFee = chunkCount × MIN_GAS` and `outputCount = 2`
-  by default (1 change output + 1 reference to the payload chain head), so the sender's net fee is about
-  `(chunkCount / 2 + 1) × 0.1 XDAG` (about 0.9 XDAG for 16 payload blocks).
-- The fee scales linearly with the number of payload blocks, which suppresses payload spam.
+XRC has **no protocol minimum gas fee**. A contract transaction pays `gasUsed × gasPrice`, where
+`gasPrice` is the user's bid in native XDAG ledger units per gas. The base fee is a protocol reserve
+price that is fixed for one main block and adjusted from the aggregate gas used by that block; the
+whole fee is paid to the main block miner (there is no burn and no treasury).
 
-> Note: why is the gas fee not paid directly to miners? v1 prioritises consistency between ledger and
-> contract state, and gas only serves as a computation cap; the fee still follows the existing XDAG
-> path (the transaction block fee goes to the main block packer). Future versions may introduce a
-> gas-priced fee market in a hard fork.
+Protocol constants (code constants, not configurable):
+
+| Constant | Value | Meaning |
+|---|---:|---|
+| `BLOCK_GAS_LIMIT` | 30,000,000 | aggregate gas limit of all contract transactions in one main block |
+| `BLOCK_GAS_TARGET` | 15,000,000 | target usage (50%); the base fee is unchanged at the target |
+| `INITIAL_BASE_FEE` | 200 native units/gas | base fee at activation (about 0.000978 XDAG per 21,000 gas) |
+| `MIN_BASE_FEE` | 0 | the base fee may fall to zero in empty blocks |
+| `MAX_BASE_FEE` | 10,000,000 | protocol ceiling |
+| `BASE_FEE_CHANGE_DENOMINATOR` | 8 | the base fee changes by at most 12.5% per block |
+| `MAX_GAS_PRICE` | 1,000,000,000 | maximum bid per gas |
+| `PAYLOAD_BLOCK_GAS` | 5,000 gas per payload block | intrinsic surcharge for DAG storage and propagation |
+| `DEFAULT_MAX_GAS_LIMIT` | 10,000,000 | per-transaction gas limit |
+
+Base fee adjustment (per main block, after all contract transactions have been applied):
+
+```
+target = 15,000,000
+if gasUsed == target: next = baseFee
+if gasUsed > target:  next = baseFee + max(1, baseFee * (gasUsed - target) / target / 8)
+if gasUsed < target:  next = baseFee - max(1, baseFee * (target - gasUsed) / target / 8)
+next = clamp(next, 0, 10,000,000)
+```
+
+The base fee used by block `H` is fixed when the block starts and persisted with the gas usage of
+the block. A main-chain reorganization restores the preceding value.
+
+Inclusion and settlement rules:
+
+- `gasPrice` must be positive and at least the base fee of the main block that applies the
+  transaction;
+- the transaction gas limit must fit into the remaining aggregate block gas budget; the sum of the
+  gas used by all contract transactions of a main block must not exceed 30,000,000;
+- the intrinsic cost is the EVM base cost (21,000 for a call, 53,000 for a create) plus calldata
+  (4 gas per zero byte, 68 gas per non-zero byte) plus 5,000 gas per payload block; the gas limit
+  must cover it;
+- at execution start the sender must hold `value + gasLimit × gasPrice`; the executor escrows the
+  maximum gas cost, refunds the unused gas at the bid price and pays `gasUsed × gasPrice` to the
+  main block coinbase;
+- on revert or out-of-gas the contract state and value transfer are rolled back, but the consumed
+  gas is still paid (Ethereum semantics);
+- a bid below the base fee, an aggregate block-gas overflow, an insufficient intrinsic gas limit or
+  an insufficient balance makes the transaction fail without a gas charge (the miner included a
+  transaction that could not be executed);
+- unused gas is refunded at the bid price; there is no separate priority-fee field and no burn;
+- plain XDAG transfers keep the flat legacy ledger fee of 0.1 XDAG and are not part of the gas
+  market.
+
+Fee examples at a base fee of 200 native units per gas (ignoring the ±12.5% adjustment):
+
+| Gas used | Fee in native units | Fee in XDAG |
+|---:|---:|---:|
+| 21,000 | 4,200,000 | 0.000978 |
+| 200,000 | 40,000,000 | 0.00931 |
+| 1,000,000 | 200,000,000 | 0.0466 |
+| 10,000,000 | 2,000,000,000 | 0.4657 |
 
 ## 6. Payload block format
 
@@ -198,16 +244,19 @@ contractAddress20 = keccak256(rlp([sender20, txNonce]))[12:]
 1. The transaction block is referenced by a main block (directly or indirectly through a link block),
    and `BlockchainImpl.applyBlock` completes: INPUT deduction, OUTPUT crediting, nonce update and the
    `BI_APPLIED` flag.
-2. `XrcEngine.apply(txBlock, mainBlock)` is then called:
+2. `XrcEngine.apply(txBlock, mainBlock, blockContext)` is then called:
    - main block height `< activationHeight` → not executed (handled as an ordinary XDAG transfer);
    - parse the REMARK, rebuild the payload chain, validate hash/version/chain ID/sender/nonce/gas cap;
+   - check the gas bid against the block base fee and the transaction gas limit against the remaining
+     aggregate block gas budget;
    - execute the EVM with `XrcRepository` (a journaling implementation of the EVM `Repository`):
      - `CREATE`: execute the init code and store the returned runtime code in the contract account;
      - `CALL`: load the target code and execute it, supporting internal CALL/CREATE/DELEGATECALL/CREATE2;
-   - success: persist contract state, storage, the EVM balance delta and the undo journal together,
-     write the receipt, update the state digest;
-   - failure (revert / out-of-gas / insufficient balance): write no contract state at all, only a
-     failed receipt.
+   - success: persist contract state, storage, the EVM balance delta (including the gas fee paid to
+     the main block coinbase) and the undo journal together, write the receipt, update the state digest;
+   - failure (revert / out-of-gas): write no contract state, but persist the consumed gas payment and
+     a failed receipt; an ineligible transaction (bid below the base fee, block gas overflow,
+     intrinsic-cost or balance failure) fails without a gas charge.
 3. Main chain reorg: `unApplyBlock` calls `XrcEngine.revert(txBlock)`, restoring the pre-image of every
    modified key, the balances and the state digest in reverse journal order, and deletes the receipt.
 4. Idempotency: the same transaction block is executed only once on a main chain (guarded by
@@ -219,9 +268,9 @@ contractAddress20 = keccak256(rlp([sender20, txNonce]))[12:]
 |---|---|---|
 | `0x01` | `addr20` | `nonce(8) + codeLen + code` |
 | `0x02` | `addr20 + slot32` | 32-byte storage value |
-| `0x03` | `txHash32` | receipt (success/failure, gasUsed, returnData, logs, error) |
+| `0x03` | `txHash32` | receipt (success/failure, gasUsed, gasPrice, feePaid, returnData, logs, error) |
 | `0x04` | `txHash32` | undo journal (pre-image of every modified key + balance pre-image + old and new state digest) |
-| `0x05` | name | metadata such as `stateDigest` / `lastHeight` |
+| `0x05` | name | metadata such as `stateDigest` / `lastHeight` / `currentBaseFee` / `baseFee/<height>` / `gasUsed/<height>` |
 
 Contract balances are not in this database: all balances are read and written through `AddressStore` in
 **raw native units** (`getBalanceRaw` / `setBalanceRaw`), sharing the same balances as the XDAG ledger.
@@ -247,7 +296,7 @@ item for a later version.
 | `TIMESTAMP` | Outer main block time (converted to Unix seconds) |
 | `COINBASE` | Outer main block coinbase address (20 bytes) |
 | `DIFFICULTY` | Outer main block difficulty (truncated to 127 bits) |
-| `GASLIMIT` | Configured `xrc.maxGasLimit` |
+| `GASLIMIT` | Aggregate main-block gas limit (`30,000,000`) |
 | `CHAINID` (if supported) | `xrc.chainId` |
 | `BLOCKHASH` | Queried by main chain height; out of range returns 0 |
 
@@ -268,10 +317,11 @@ xrc.maxPayloadChunks = 64
 xrc.abortHeight = -1             # testnet emergency brake only
 ```
 
-The protocol hard caps are code constants: a per-transaction gas cap of `10,000,000`, and at most `64`
-blocks (26 KB) per payload chain. `xrc.maxGasLimit` / `xrc.maxPayloadChunks` only affect how this
-node's wallet/API builds and estimates; validation always uses the protocol caps, so an operator
-lowering these two values cannot cause a consensus divergence.
+The protocol hard caps are code constants: a per-transaction gas cap of `10,000,000`, an aggregate
+main-block gas limit of `30,000,000`, a payload chain of at most `64` blocks (26 KB), and the base-fee
+parameters described in §5.2. `xrc.maxGasLimit` / `xrc.maxPayloadChunks` only affect how this node's
+wallet/API builds and estimates; validation always uses the protocol caps, so an operator lowering
+these two values cannot cause a consensus divergence.
 
 - Contracts execute when the main block height `height >= activationHeight`; before that, everything is
   handled as a plain transfer.
@@ -292,15 +342,16 @@ All interfaces are JSON-RPC 2.0 POST with the method prefix `xdag_`.
 
 | Method | Parameters | Description |
 |---|---|---|
-| `xdag_xrcStatus` | – | Activation height, chainId, EVM version, payload cap, state digest |
+| `xdag_xrcStatus` | – | Activation height, chainId, EVM version, base fee, block gas limit/target, last block gas used, payload cap, state digest |
+| `xdag_gasPrice` | – | Current base fee, suggested gas price, block gas limit/target, last block gas used |
 | `xdag_getContractCode` | `address` | Deployed bytecode (hex) |
 | `xdag_getContractStorage` | `address`, `slot` | Storage slot value (32-byte hex) |
 | `xdag_getContractAccount` | `address` | nonce, codeSize, exists, balance in native units |
 | `xdag_callContract` | `from`, `to`, `data`, `gas`, `value` | Read-only call (like `eth_call`), not persisted |
-| `xdag_getXrcReceipt` | `txHash` | receipt: success, gasUsed, returnData, logs, error |
+| `xdag_getXrcReceipt` | `txHash` | receipt: success, gasUsed, gasPrice, feePaid, returnData, logs, error |
 | `xdag_estimateContractGas` | `from`, `to`, `data`, `value` | Gas estimation (includes 12.5% + 5000 margin) |
-| `xdag_personal_deployContract` | `initCodeHex`, `gas`, `value`, `passphrase` | Deploy with the node's default wallet (returns `[txAddress, contractAddress, txHashHex]`) |
-| `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `value`, `passphrase` | Call with the node's default wallet (returns `[txAddress, contractAddress, txHashHex]`) |
+| `xdag_personal_deployContract` | `initCodeHex`, `gas`, `gasPrice`, `value`, `passphrase` | Deploy with the node's default wallet (returns `[txAddress, contractAddress, txHashHex]`) |
+| `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `gasPrice`, `value`, `passphrase` | Call with the node's default wallet (returns `[txAddress, contractAddress, txHashHex]`) |
 
 `address` accepts Base58Check or `0x` + 40 hex; `txHash` accepts `0x` + 64 hex or 32-byte Base58.
 
@@ -323,14 +374,16 @@ curl -s http://127.0.0.1:10001 -H 'Content-Type: application/json' -d '{
 xdag> xrc status
 xdag> xrc code <address>
 xdag> xrc storage <address> <slot>
-xdag> xrc deploy <initCodeHex> [gas] [value]
-xdag> xrc call <address> <dataHex> [gas] [value]
+xdag> xrc deploy <initCodeHex> [gas] [gasPrice] [value]
+xdag> xrc call <address> <dataHex> [gas] [gasPrice] [value]
 xdag> xrc receipt <txHash>
 ```
 
 `deploy` / `call` sign with the node wallet's default private key, compute the next nonce
 automatically, submit the payload chain (tail→head) and then the transaction block, and broadcast them
-to peers. They return the transaction hash and the predicted contract address.
+to peers. `gasPrice` is a bid in native units per gas; when omitted the node uses
+`xdag_gasPrice.suggestedGasPrice`. They return the transaction hash, the predicted contract address
+and the maximum gas cost of the transaction.
 
 ## 12. Java integration API
 
@@ -343,15 +396,15 @@ XrcService.Submission deploy = service.deploy(
         key,                                 // ECKeyPair
         UInt64.valueOf(nextNonce),           // next transaction nonce
         1_000_000,                           // gasLimit
+        250,                                 // gasPrice (native units per gas)
         0,                                   // value (native units)
-        creationBytecode,                    // byte[]
-        XAmount.ZERO);                       // extra fee
+        creationBytecode);                   // byte[]
 service.submit(deploy);
 
 // call
 XrcService.Submission call = service.call(
         key, UInt64.valueOf(nextNonce), contract20, calldata,
-        500_000, 0, XAmount.ZERO);
+        500_000, 250, 0);
 service.submit(call);
 ```
 
@@ -361,31 +414,40 @@ Read-only query: `kernel.getXrcEngine().call(from20, to20, data, gas, value, fal
 
 1. **No state root consensus**: the state digest is only used for auditing/reorg recovery and is not
    written into the main block header; cross-node consistency relies on operational comparison.
-2. **No gas market**: gasPrice is fixed at 0 and the fee is charged linearly by the number of payload
-   blocks; anti-spam strength is limited.
-3. **Contract size cap of 26 KB (64 blocks)**: `xrc.maxPayloadChunks` can be lowered but cannot exceed
+2. **Base fee is not part of the state digest**: the base fee and per-block gas usage are persisted
+   under the `CONTRACT` database and restored on reorg, but they are not hashed into the state digest;
+   cross-node comparison of the gas market relies on `xdag_gasPrice` and operational monitoring.
+3. **Miner packing is not gas-aware yet**: the orphan pool orders transactions by their maximum gas
+   bid, but a miner may still pack more gas than the block budget; the excess transactions fail
+   deterministically without a gas charge. Miners should track `xdag_gasPrice` and the remaining block
+   gas when building blocks.
+4. **Contract size cap of 26 KB (64 blocks)**: `xrc.maxPayloadChunks` can be lowered but cannot exceed
    the protocol constant 64; more complex contracts can be split using a proxy pattern.
-4. **Hard fork for old nodes**: unupgraded nodes cannot process payload blocks and stop following the
+5. **Hard fork for old nodes**: unupgraded nodes cannot process payload blocks and stop following the
    main chain after activation.
-5. **Snapshot compatibility**: the activation height must be later than the snapshot height; there are
+6. **Snapshot compatibility**: the activation height must be later than the snapshot height; there are
    no contract transactions before activation, so an empty `CONTRACT` database is correct when starting
    from a pre-activation snapshot. **The v1.0.0 snapshot tool does not include the `CONTRACT` database
    yet**: a snapshot taken after activation does not contain contract state, so the `CONTRACT` directory
    must be copied by hand, or a snapshot tool that supports contract state must be used in a later
    version. In production it is recommended to take snapshots only before the activation height and to
    rely on full block replay afterwards.
-6. **Single payload chain**: a transaction allows only one chain head; batched contract calls must be
+7. **Single payload chain**: a transaction allows only one chain head; batched contract calls must be
    split into multiple transactions.
-7. **Fixed EVM version**: opcodes and fee rules after London/Berlin are not supported for now;
+8. **Fixed EVM version**: opcodes and fee rules after London/Berlin are not supported for now;
    upgrading requires a hard fork.
-8. **Crash consistency**: the contract state database uses a RocksDB WriteBatch; the balance database
+9. **Crash consistency**: the contract state database uses a RocksDB WriteBatch; the balance database
    and the contract database are not in the same transaction, so extreme power-loss windows rely on
-   journal pre-image recovery (unapplied journals are cleaned up automatically at startup).
+   journal pre-image recovery (unapplied journals are cleaned up automatically at startup). The
+   per-block base-fee/gas-usage record is written when the main block finishes; a crash in that small
+   window may leave the local base fee one block behind, in which case the node must be restarted from
+   a consistent snapshot or resynced.
 
 ## 14. Future work
 
 - Write a state root (Merkle-Patricia / Verkle) into the main block to enable light-client verification;
-- Gas-priced fee market and refunds;
+- Optional priority-fee / burn policies on top of the base-fee market;
+- Gas-aware miner transaction selection;
 - ERC-20/721 standard registry and explorer indexing;
 - Contract event indexing (logs are currently stored in receipts; a separate index database keyed by
   address/topic can be built);
@@ -402,16 +464,20 @@ init code (returns the runtime code `602a60005260206000f3`, i.e. a call returns 
 ```
 
 ```
-xdag> xrc deploy 600a600c600039600a6000f3602a60005260206000f3 1000000 0
+xdag> xrc deploy 600a600c600039600a6000f3602a60005260206000f3 1000000 250 0
 deployment submitted
   tx      : <base58 tx address>
   contract: <base58 contract address>
   nonce   : 1
   gasLimit: 1000000
+  gasPrice: 250 (native units per gas)
+  maxCost : <gasLimit * gasPrice> native units
 
 xdag> xrc receipt <txHash hex>
   success : true
   gasUsed : <...>
+  gasPrice: 250 native/gas
+  feePaid : <...> native units
 ```
 
 The complete flow for deploying a real ERC-20 (`src/test/resources/solidity/erc20.con`, about 6.4 KB,

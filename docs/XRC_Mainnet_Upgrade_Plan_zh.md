@@ -19,6 +19,7 @@
 | 是否可单方面回滚 | 激活前可以；**激活后不可以**（合约状态已写入本地库，单方面回滚会与网络分叉） |
 | 最低升级版本 | `v1.0.0`（本文档对应版本） |
 | 网络能力标识 | `SMART_CONTRACT`（握手时声明，便于发现未升级节点） |
+| gas 模型 | 用户 gas 竞价 + 确定性 base fee；无协议最低 gas 费；主块聚合 gas 上限 |
 
 **结论：必须在激活高度之前完成全网节点升级，否则未升级节点将在激活高度脱离主链。**
 
@@ -35,12 +36,21 @@
 | `xrc.chainId` | `22596` | 重放保护 |
 | `xrc.abortHeight` | `-1` | **主网必须为 -1**，仅测试网允许设置 |
 | EVM 版本 | `byzantium+constantinople` | 代码常量 `XrcEngine.EVM_VERSION` |
-| 协议 gas 上限 | `10,000,000` | 代码常量，**不可配置** |
+| 主块 gas 上限 | `30,000,000` | 代码常量，**不可配置**；一个主块内所有合约交易的聚合上限 |
+| 主块 gas 目标 | `15,000,000` | 代码常量；达到目标时 base fee 不变 |
+| 初始 base fee | `200` 原生单位/gas | 激活时生效（21,000 gas 约 0.000978 XDAG） |
+| base fee 变化 | 每块最多 `12.5%`（`1/8`） | 代码常量 |
+| base fee 上下限 | `0` / `10,000,000` 原生单位/gas | 代码常量；**没有最低 gas 费** |
+| payload gas 附加费 | 每个 payload 区块 `5,000` gas | 代码常量 |
+| 单笔 gas 上限 | `10,000,000` | 代码常量，**不可配置** |
 | 协议 payload 上限 | `64` 块（26 KB） | 代码常量，**不可配置** |
 
 `xrc.maxGasLimit` / `xrc.maxPayloadChunks` 是**本地策略**（钱包/API 限制），代码会分别夹紧到
 协议常量；即使运营者配置得更小，节点仍按协议上限校验交易，因此不会产生共识分歧。发布配置
 仍建议统一填写 `10000000` / `64`，便于运维比对。
+
+gas 市场状态（`baseFee`、按高度的 `baseFee/<height>` 与 `gasUsed/<height>`）是存放在 `CONTRACT`
+库中的共识状态；重组时会恢复，但不计入状态摘要；跨节点一致性通过 `xdag_gasPrice` 与监控验证。
 
 发布时必须提供**带校验和的配置文件**（例如 `xdag-mainnet.conf.sha256`），并在升级公告中公示。
 节点启动时建议在监控中比对 `xdag_xrcStatus` 返回的上述值。
@@ -199,6 +209,7 @@ curl -s http://127.0.0.1:10001 -H 'Content-Type: application/json' \
 
 - `enabled = true`，`activationHeight = <H>`，`evmVersion = byzantium+constantinople`；
 - `lastAppliedHeight` 随主链增长；
+- `baseFee`、`suggestedGasPrice`、`blockGasLimit = 30000000`、`lastBlockGasUsed` 可见且与其他节点一致；
 - `stateDigest` 与公告的参考值/其他节点一致（首次交易前为全 0）。
 
 ### 5.4 常见问题排查
@@ -222,8 +233,10 @@ curl -s http://127.0.0.1:10001 -H 'Content-Type: application/json' \
 2. **Stratum 协议不变**，矿机无需升级；只需升级矿池后端。
 3. **主块生产不变**：XRC 执行发生在主块应用阶段（`applyBlock`），不改变 PoW 计算。
 4. **收益**：合约交易手续费仍按既有规则进入主块，矿工收益随合约交易量增长。
-5. **建议**：在主网高度 `H - 1000` 时确认矿池节点版本、`xdag_xrcStatus` 与对等连接正常；
-   在 `H` 后前 100 个主块安排值守。
+5. **gas 预算打包**：主块 gas 上限为 `30,000,000`；在剩余预算内打包合约交易，并优先选择
+   `gasPrice` 更高的交易。放不下的交易会确定性失败且不收费。监控 `xdag_gasPrice.lastBlockGasUsed`。
+6. **建议**：在主网高度 `H - 1000` 时确认矿池节点版本、`xdag_xrcStatus` / `xdag_gasPrice` 与
+   对等连接正常；在 `H` 后前 100 个主块安排值守。
 
 ---
 
@@ -235,9 +248,10 @@ curl -s http://127.0.0.1:10001 -H 'Content-Type: application/json' \
 - 合约部署/调用：
   - 使用 `XrcService`（Java）或按 [XRC 智能合约规范](XRC_Smart_Contracts_zh.md) §3/§4/§6 自行构造；
   - nonce = 账户当前 `txQuantity + 1`；
-  - 手续费：`headerFee = chunkCount × MIN_GAS`，输出数 = 2；
+  - 手续费：没有固定账本费；使用 `gasPrice ≥ baseFee` 出价，实际支付 `gasUsed × gasPrice`；
   - 合约地址 = `keccak256(rlp(sender, txNonce))[12:]`（注意 XDAG 的 nonce 语义，见规范 §7）；
-  - 金额单位 = 原生单位（1 XDAG = 2^32），见规范 §5。
+  - 金额单位 = 原生单位（1 XDAG = 2^32），见规范 §5；
+  - 用 `xdag_gasPrice` 获取 `baseFee` / `suggestedGasPrice` / 主块 gas 上限。
 - 交易确认：先提交 payload 链（尾→头），再提交交易区块；等待主块引用后，用
   `xdag_getXrcReceipt` 查询执行结果。
 
@@ -300,6 +314,8 @@ curl -s http://127.0.0.1:10001 -H 'Content-Type: application/json' \
 |---|---|---|
 | 节点版本 / capability | 握手信息 | 主网 `H` 后出现无 `SMART_CONTRACT` 的 peer |
 | `xdag_xrcStatus.stateDigest` | RPC | 与其他节点不一致 |
+| `xdag_gasPrice.baseFee` | RPC | 与其他节点不一致 |
+| `lastBlockGasUsed` / 主块 gas 上限 | RPC | 持续高于目标 / 频繁出现 "block gas limit exceeded" 失败 |
 | `lastAppliedHeight` 与主链高度差 | RPC | > 10 个主块 |
 | `CONTRACT` 库大小/写入延迟 | 系统监控 | 突增或写延迟 > 500ms |
 | XRC 失败率（receipt.success=false） | receipt 抽样/索引 | 持续 > 30% |
@@ -312,6 +328,16 @@ for url in http://node1:10001 http://node2:10001 http://node3:10001; do
   curl -s "$url" -H 'Content-Type: application/json' \
     -d '{"jsonrpc":"2.0","id":1,"method":"xdag_xrcStatus","params":[]}' \
   | jq -r '.result.stateDigest + "  " + (.result.lastAppliedHeight|tostring) + "  " + "'"$url"'"'
+done | sort
+```
+
+base fee 比对：
+
+```bash
+for url in http://node1:10001 http://node2:10001 http://node3:10001; do
+  curl -s "$url" -H 'Content-Type: application/json' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"xdag_gasPrice","params":[]}' \
+  | jq -r '(.result.baseFee|tostring) + "  " + (.result.blockGasLimit|tostring) + "  " + "'"$url"'"'
 done | sort
 ```
 
@@ -375,7 +401,8 @@ done | sort
 3. 至少完成 **100 笔**真实合约交易（部署 + 调用），receipt 成功率与预期一致；
 4. 主链重组（若发生）后合约状态可正确回滚并重新执行；
 5. 无因 XRC 导致的主链停滞、账本余额异常或状态分歧；
-6. 交易所/钱包的合约交易查询与入账正常。
+6. 交易所/钱包的合约交易查询与入账正常；
+7. `baseFee` 与主块 gas 用量在全网保持一致，gas 费回执（gasPrice/feePaid）正确。
 
 ---
 

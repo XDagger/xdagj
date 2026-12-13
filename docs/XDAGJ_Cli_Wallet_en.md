@@ -198,30 +198,35 @@ broadcasts them to peers.
 xdag> xrc status
 xdag> xrc code <address>
 xdag> xrc storage <address> <slot>
-xdag> xrc deploy <initCodeHex> [gas] [value]
-xdag> xrc call <address> <dataHex> [gas] [value]
+xdag> xrc deploy <initCodeHex> [gas] [gasPrice] [value]
+xdag> xrc call <address> <dataHex> [gas] [gasPrice] [value]
 xdag> xrc receipt <txHash>
 ```
 
-- `deploy` prints the transaction hash, the predicted contract address, the nonce used and the gas
-  limit. `call` prints the transaction hash and the target contract.
-- `value` is expressed in the native ledger unit (`1 XDAG = 4294967296`). Gas is a compute budget;
-  the XDAG transaction fee is charged by the ledger (see the specification).
-- `receipt` accepts a `0x`-prefixed 32-byte transaction hash and prints success, gas used, return
-  data, contract address and logs.
+- `deploy` prints the transaction hash, the predicted contract address, the nonce, the gas limit and
+  the gas bid. `call` prints the transaction hash, the target contract and the gas bid.
+- `gasPrice` is a bid in native units per gas; when omitted the node uses the suggested price from
+  `xdag_gasPrice`. The consumed gas is paid to the main block miner; there is no protocol minimum gas
+  fee. `value` is expressed in the native ledger unit (`1 XDAG = 4294967296`).
+- `receipt` accepts a `0x`-prefixed 32-byte transaction hash and prints success, gas used, gas price,
+  fee paid, return data, contract address and logs.
 
 Example: deploy a contract whose runtime code returns `42` and call it.
 
 ```text
-xdag> xrc deploy 600a600c600039600a6000f3602a60005260206000f3 1000000 0
+xdag> xrc deploy 600a600c600039600a6000f3602a60005260206000f3 1000000 250 0
 deployment submitted
   tx      : <base58 tx address>
   contract: <base58 contract address>
   nonce   : 1
   gasLimit: 1000000
+  gasPrice: 250 (native units per gas)
+  maxCost : <gasLimit * gasPrice> native units
 xdag> xrc receipt 0x<64 hex>
   success   : true
   gasUsed   : ...
+  gasPrice  : 250 native/gas
+  feePaid   : ... native units
 ```
 
 Full protocol documentation: [XRC_Smart_Contracts.md](XRC_Smart_Contracts.md).

@@ -13,6 +13,11 @@
 - **Contract deployment and calls** with a 26 KB payload per transaction. Bytecode and calldata
   are carried by chained payload blocks referenced from a normal account transaction; the XDAG
   block signature authenticates the whole operation.
+- **Gas market**: users bid `gasPrice` (native units per gas); a deterministic base fee adjusts from
+  the aggregate gas used by each main block, there is no protocol minimum gas fee, and the whole
+  `gasUsed × gasPrice` is paid to the main block miner.
+- **Per-main-block gas limit**: all contract transactions applied by one main block share a
+  `30,000,000` gas budget, with a `15,000,000` target driving the base fee.
 - **Exact value accounting**: contract balances use the native XDAG ledger unit
   (1 XDAG = 2^32 units) and the same `ADDRESS` database as plain accounts, so contract transfers
   never lose precision.
@@ -57,6 +62,7 @@ Testnet / devnet ship with `activationHeight = 0` (enabled immediately).
 - `xdag_getContractCode`, `xdag_getContractStorage`, `xdag_getContractAccount`
 - `xdag_callContract`, `xdag_estimateContractGas`
 - `xdag_getXrcReceipt`
+- `xdag_gasPrice`
 - `xdag_personal_deployContract`, `xdag_personal_callContract`
 
 ## New CLI commands
@@ -65,14 +71,14 @@ Testnet / devnet ship with `activationHeight = 0` (enabled immediately).
 xdag> xrc status
 xdag> xrc code <address>
 xdag> xrc storage <address> <slot>
-xdag> xrc deploy <initCodeHex> [gas] [value]
-xdag> xrc call <address> <dataHex> [gas] [value]
+xdag> xrc deploy <initCodeHex> [gas] [gasPrice] [value]
+xdag> xrc call <address> <dataHex> [gas] [gasPrice] [value]
 xdag> xrc receipt <txHash>
 ```
 
 ## Tests
 
-- 527 automated tests pass (`mvn -o test`), including:
+- 540 automated tests pass (`mvn -o test`), including:
   - the ported EVM opcode/precompile/transaction test suites (276 tests);
   - XRC envelope, payload chain, address derivation and unit tests;
   - end-to-end integration: deploy, call, storage, revert, out-of-gas, reorg rollback, journal
@@ -81,7 +87,10 @@ xdag> xrc receipt <txHash>
 ## Known limitations (v1)
 
 - The state digest is not a consensus block-header state root (auditing aid only).
-- Gas price is fixed to zero; the XDAG transaction fee is charged by the ledger.
+- The base fee and per-block gas usage are not part of the state digest (auditing is done through
+  `xdag_gasPrice` and monitoring).
+- Miner transaction selection is ordered by the maximum gas bid but is not yet block-gas-aware;
+  ineligible transactions fail without a gas charge.
 - Payload is limited to 64 chained blocks (26 KB) per transaction.
 - Pre-1.0.0 nodes cannot follow the chain after activation.
 - The snapshot tool does not include the `CONTRACT` database yet; use pre-activation snapshots or

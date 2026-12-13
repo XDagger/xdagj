@@ -33,15 +33,16 @@
 
 | 方法 | 参数 | 说明 |
 |---|---|---|
-| `xdag_xrcStatus` | 无 | 激活高度、chainId、锁定的 EVM 版本、负载上限、最后应用高度和状态摘要 |
+| `xdag_xrcStatus` | 无 | 激活高度、chainId、锁定的 EVM 版本、base fee、主块 gas 上限/目标、上一主块 gas 用量、负载上限、最后应用高度和状态摘要 |
 | `xdag_getContractCode` | `address` | 已部署的字节码，以 `0x` 十六进制表示（没有代码时为空） |
 | `xdag_getContractStorage` | `address`, `slot` | 32 字节存储值，以 `0x` 十六进制表示（未设置时为零） |
 | `xdag_getContractAccount` | `address` | `exists`、EVM `nonce`、`codeSize`、以原生单位表示的账本余额、账本 nonce |
 | `xdag_callContract` | `from`, `to`, `data`, `gas`, `value` | 只读调用（等价于 `eth_call`）；`value` 以原生单位表示（1 XDAG = 2^32） |
-| `xdag_getXrcReceipt` | `txHash` | 持久化回执：`success`、`gasUsed`、`returnData`、`logs`、`error`、`contractAddress` |
+| `xdag_getXrcReceipt` | `txHash` | 持久化回执：`success`、`gasUsed`、`gasPrice`、`feePaid`、`returnData`、`logs`、`error`、`contractAddress` |
 | `xdag_estimateContractGas` | `from`, `to`, `data`, `value` | Gas 估算，含 12.5% + 5000 的余量 |
-| `xdag_personal_deployContract` | `initCodeHex`, `gas`, `value`, `passphrase` | 使用节点钱包部署；返回 `[txAddress, contractAddress, txHashHex]` |
-| `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `value`, `passphrase` | 使用节点钱包调用；返回 `[txAddress, contractAddress, txHashHex]` |
+| `xdag_gasPrice` | 无 | `baseFee`、`suggestedGasPrice`、`blockGasLimit`、`blockGasTarget`、`lastBlockGasUsed`、`maxGasPrice` |
+| `xdag_personal_deployContract` | `initCodeHex`, `gas`, `gasPrice`, `value`, `passphrase` | 使用节点钱包部署；返回 `[txAddress, contractAddress, txHashHex]` |
+| `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `gasPrice`, `value`, `passphrase` | 使用节点钱包调用；返回 `[txAddress, contractAddress, txHashHex]` |
 
 `address` 接受 20 字节 Base58Check 的 XDAG 地址，或 `0x` + 40 个十六进制字符。
 `txHash` 接受 `0x` + 64 个十六进制字符，或 32 字节 Base58Check 字符串。
@@ -54,13 +55,22 @@ curl -s http://127.0.0.1:10001 -s -X POST -H "Content-Type: application/json" \
   --data '{"jsonrpc":"2.0","method":"xdag_xrcStatus","params":[],"id":1}'
 # => {"jsonrpc":"2.0","id":1,"result":{"enabled":true,"activationHeight":...,"chainId":22596,
 #      "evmVersion":"byzantium+constantinople","maxGasLimit":10000000,"maxPayloadChunks":64,
-#      "lastAppliedHeight":...,"stateDigest":"0x...","nativeUnitsPerXdag":"4294967296"}}
+#      "blockGasLimit":30000000,"blockGasTarget":15000000,"baseFee":200,"suggestedGasPrice":225,
+#      "lastBlockGasUsed":...,"lastAppliedHeight":...,"stateDigest":"0x...",
+#      "nativeUnitsPerXdag":"4294967296"}}
 
 # 读取 ERC20 合约的 totalSupply()
 curl -s http://127.0.0.1:10001 -s -X POST -H "Content-Type: application/json" \
   --data '{"jsonrpc":"2.0","method":"xdag_callContract","params":["","<contract address>","0x18160ddd","500000","0"],"id":2}'
 # => {"jsonrpc":"2.0","id":2,"result":{"success":true,"gasUsed":..., "returnData":"0x...","error":"",
 #      "contract":"0x...","logs":[]}}
+
+# gas 市场状态
+curl -s http://127.0.0.1:10001 -s -X POST -H "Content-Type: application/json" \
+  --data '{"jsonrpc":"2.0","method":"xdag_gasPrice","params":[],"id":3}'
+# => {"jsonrpc":"2.0","id":3,"result":{"baseFee":200,"suggestedGasPrice":225,
+#      "blockGasLimit":30000000,"blockGasTarget":15000000,"lastBlockGasUsed":...,
+#      "maxGasPrice":1000000000,"gasPriceUnit":"native XDAG units per gas"}}
 
 # 部署 / 调用的回执
 curl -s http://127.0.0.1:10001 -s -X POST -H "Content-Type: application/json" \

@@ -170,6 +170,8 @@ keeps the 512-byte XDAG block format and PoW/DAG consensus intact:
 - deployed contracts, 32-byte storage, events and revert semantics;
 - contract bytecode and calldata are carried by chained payload blocks referenced from a normal
   account transaction (up to 26 KB per transaction);
+- gas market: users bid a gas price against a deterministic base fee, a main block has a 30,000,000
+  gas budget, and used gas is paid to the block miner (no protocol minimum gas fee);
 - value uses the exact native ledger unit (1 XDAG = 2^32 units), so contract balances never drift;
 - reorg-safe: every applied contract transaction has an undo journal and a chained state digest;
 - read-only calls, receipts, gas estimation and contract state are available over JSON-RPC and the
@@ -184,7 +186,7 @@ Quick start (after activation):
 
 ```bash
 # deploy the sample contract that returns 42
-xdag> xrc deploy 600a600c600039600a6000f3602a60005260206000f3 1000000 0
+xdag> xrc deploy 600a600c600039600a6000f3602a60005260206000f3 1000000 250 0
 xdag> xrc call <contract address> 0x 200000 0
 xdag> xrc status
 ```

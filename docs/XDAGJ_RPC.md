@@ -33,15 +33,16 @@ that they may execute the EVM in a transient state overlay (nothing is persisted
 
 | Method | Params | Description |
 |---|---|---|
-| `xdag_xrcStatus` | none | Activation height, chainId, pinned EVM version, payload limits, last applied height and state digest |
+| `xdag_xrcStatus` | none | Activation height, chainId, pinned EVM version, base fee, block gas limit/target, last block gas used, payload limits, last applied height and state digest |
 | `xdag_getContractCode` | `address` | Deployed bytecode as `0x` hex (empty when there is no code) |
 | `xdag_getContractStorage` | `address`, `slot` | 32-byte storage value as `0x` hex (zero when unset) |
 | `xdag_getContractAccount` | `address` | `exists`, EVM `nonce`, `codeSize`, ledger balance in native units, ledger nonce |
 | `xdag_callContract` | `from`, `to`, `data`, `gas`, `value` | Read-only call (`eth_call` equivalent); `value` is in native units (1 XDAG = 2^32) |
-| `xdag_getXrcReceipt` | `txHash` | Persisted receipt: `success`, `gasUsed`, `returnData`, `logs`, `error`, `contractAddress` |
+| `xdag_getXrcReceipt` | `txHash` | Persisted receipt: `success`, `gasUsed`, `gasPrice`, `feePaid`, `returnData`, `logs`, `error`, `contractAddress` |
 | `xdag_estimateContractGas` | `from`, `to`, `data`, `value` | Gas estimate with a 12.5% + 5000 margin |
-| `xdag_personal_deployContract` | `initCodeHex`, `gas`, `value`, `passphrase` | Deploy with the node wallet; returns `[txAddress, contractAddress, txHashHex]` |
-| `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `value`, `passphrase` | Call with the node wallet; returns `[txAddress, contractAddress, txHashHex]` |
+| `xdag_gasPrice` | – | `baseFee`, `suggestedGasPrice`, `blockGasLimit`, `blockGasTarget`, `lastBlockGasUsed`, `maxGasPrice` |
+| `xdag_personal_deployContract` | `initCodeHex`, `gas`, `gasPrice`, `value`, `passphrase` | Deploy with the node wallet; returns `[txAddress, contractAddress, txHashHex]` |
+| `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `gasPrice`, `value`, `passphrase` | Call with the node wallet; returns `[txAddress, contractAddress, txHashHex]` |
 
 `address` accepts a 20-byte Base58Check XDAG address or `0x` + 40 hex characters.
 `txHash` accepts `0x` + 64 hex characters or a 32-byte Base58Check string.
@@ -54,13 +55,22 @@ curl -s http://127.0.0.1:10001 -s -X POST -H "Content-Type: application/json" \
   --data '{"jsonrpc":"2.0","method":"xdag_xrcStatus","params":[],"id":1}'
 # => {"jsonrpc":"2.0","id":1,"result":{"enabled":true,"activationHeight":...,"chainId":22596,
 #      "evmVersion":"byzantium+constantinople","maxGasLimit":10000000,"maxPayloadChunks":64,
-#      "lastAppliedHeight":...,"stateDigest":"0x...","nativeUnitsPerXdag":"4294967296"}}
+#      "blockGasLimit":30000000,"blockGasTarget":15000000,"baseFee":200,"suggestedGasPrice":225,
+#      "lastBlockGasUsed":...,"lastAppliedHeight":...,"stateDigest":"0x...",
+#      "nativeUnitsPerXdag":"4294967296"}}
 
 # read totalSupply() of an ERC20 contract
 curl -s http://127.0.0.1:10001 -s -X POST -H "Content-Type: application/json" \
   --data '{"jsonrpc":"2.0","method":"xdag_callContract","params":["","<contract address>","0x18160ddd","500000","0"],"id":2}'
 # => {"jsonrpc":"2.0","id":2,"result":{"success":true,"gasUsed":..., "returnData":"0x...","error":"",
 #      "contract":"0x...","logs":[]}}
+
+# gas market state
+curl -s http://127.0.0.1:10001 -s -X POST -H "Content-Type: application/json" \
+  --data '{"jsonrpc":"2.0","method":"xdag_gasPrice","params":[],"id":3}'
+# => {"jsonrpc":"2.0","id":3,"result":{"baseFee":200,"suggestedGasPrice":225,
+#      "blockGasLimit":30000000,"blockGasTarget":15000000,"lastBlockGasUsed":...,
+#      "maxGasPrice":1000000000,"gasPriceUnit":"native XDAG units per gas"}}
 
 # receipt of a deployment / call
 curl -s http://127.0.0.1:10001 -s -X POST -H "Content-Type: application/json" \
