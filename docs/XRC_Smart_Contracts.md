@@ -542,3 +542,33 @@ xdag> xrc receipt <txHash hex>
 
 The complete flow for deploying a real ERC-20 (`src/test/resources/solidity/erc20.con`, about 6.4 KB,
 16 payload blocks) is in `XrcIntegrationTest#testDeployBundledErc20AndQueryIt`.
+
+---
+
+## Appendix: integration contract (v1.0.0)
+
+Checklist for wallets, explorers, pools and SDKs:
+
+- **Address format**: account and contract identities are 20-byte values. Display them as
+  Base58Check (26-33 characters); RPC also accepts `0x` + 40 hex. Contract addresses are derived
+  with the Ethereum `CREATE`/`CREATE2` rules described in section 7.
+- **Nonce semantics**: the nonce is per account and starts at 1. The envelope nonce must equal the
+  transaction block nonce; the next nonce is the pending nonce + 1 (the node wallet methods compute
+  it this way). A gap, reuse, or a mismatch between envelope and transaction is rejected before
+  execution.
+- **Gas units**: gas is priced in native units per gas (1 XDAG = 2^32 native units). A transaction
+  may request at most 10,000,000 gas, a main block applies at most 30,000,000 gas, and intrinsic gas
+  includes 68 gas per payload byte. The bid must be at least the block base fee; the base-fee part
+  is burned and only the tip is paid to the miner.
+- **Payload submission order**: serialize the envelope, split it into at most 64 chunks, submit the
+  payload blocks (the reference implementation sends the tail first), then the transaction block
+  that references the chain head. Payloads stay in the bounded pool and are persisted only when a
+  main block applies the transaction, so the submitter must keep them available until then.
+- **Receipt confirmation**: poll `xdag_getXrcReceipt(txHash)` until `found = true`. The receipt
+  carries `success`, `gasUsed`, `gasPrice`, `feePaid`, `feeBurned`, `minerFee`, `returnData`,
+  `logs` and `error`. A reverted transaction is final for that block but keeps its return data and
+  logs for diagnostics; apply the confirmation depth required by the integration.
+- **Minimal SDK flow**: (1) compute the next nonce; (2) build and sign the envelope; (3) submit the
+  payload chain and the transaction block; (4) wait for the receipt; (5) read state with
+  `xdag_callContract` / `xdag_getContractStorage`. The Java example in section 12 and
+  `XrcIntegrationTest` implement this flow end to end.

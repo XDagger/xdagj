@@ -484,3 +484,27 @@ xdag> xrc receipt <txHash hex>
 
 部署真实 ERC-20（`src/test/resources/solidity/erc20.con`，约 6.4 KB，16 个 payload 区块）的完整流程
 见 `XrcIntegrationTest#testDeployBundledErc20AndQueryIt`。
+
+---
+
+## 附：集成契约（v1.0.0）
+
+钱包、浏览器、矿池与 SDK 的接入清单：
+
+- **地址格式**：账户与合约身份都是 20 字节。对外使用 Base58Check（26-33 个字符）展示；RPC 同时
+  接受 `0x` + 40 位十六进制。合约地址按第 7 节的以太坊 `CREATE`/`CREATE2` 规则推导。
+- **Nonce 语义**：nonce 按账户单调递增，从 1 开始。信封 nonce 必须等于交易区块 nonce；下一笔
+  nonce 为 pending nonce + 1（节点钱包方法即按此计算）。跳号、复用或信封与交易不一致都会在执行前
+  被拒绝。
+- **Gas 单位**：gas 以“原生单位/gas”计价（1 XDAG = 2^32 原生单位）。单笔交易最多请求
+  10,000,000 gas，单主块最多应用 30,000,000 gas，intrinsic gas 含每 payload 字节 68 gas。出价不得
+  低于主块 base fee；base fee 部分销毁，只有小费支付给矿工。
+- **Payload 提交顺序**：序列化信封，切分为最多 64 个区块，先提交 payload 区块（参考实现按尾→头
+  顺序），再提交引用链头的交易区块。payload 只进入有界池，直到主块应用交易时才持久化，因此提交方
+  在此之前必须保持其可用。
+- **回执确认**：轮询 `xdag_getXrcReceipt(txHash)` 直到 `found = true`。回执包含 `success`、
+  `gasUsed`、`gasPrice`、`feePaid`、`feeBurned`、`minerFee`、`returnData`、`logs`、`error`。
+  回滚交易在该区块内即最终确定，但保留返回数据与 logs 供诊断；确认深度由接入方自行决定。
+- **最小 SDK 流程**：(1) 计算下一 nonce；(2) 构造并签名信封；(3) 提交 payload 链与交易区块；
+  (4) 等待回执；(5) 通过 `xdag_callContract` / `xdag_getContractStorage` 读取状态。第 12 节的 Java
+  示例与 `XrcIntegrationTest` 已端到端实现该流程。
