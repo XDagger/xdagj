@@ -175,6 +175,7 @@ XDAG：+89Zijf2XsXqbdVK7rdfR4F8+RkHkAPh
 | DAG 加密货币论文 | [XDAGJ_A_new_DAG_based_cryptocurrency_zh.md](./XDAGJ_A_new_DAG_based_cryptocurrency_zh.md) | [XDAGJ_A_new_DAG_based_cryptocurrency_en.md](./XDAGJ_A_new_DAG_based_cryptocurrency_en.md)（另有[法文版](./XDAGJ_A_new_DAG_based_cryptocurrency_fr.md)） |
 | XRC 智能合约 | [XRC_Smart_Contracts_zh.md](./XRC_Smart_Contracts_zh.md) | [XRC_Smart_Contracts.md](./XRC_Smart_Contracts.md) |
 | XRC 主网升级 | [XRC_Mainnet_Upgrade_Plan_zh.md](./XRC_Mainnet_Upgrade_Plan_zh.md) | [XRC_Mainnet_Upgrade_Plan.md](./XRC_Mainnet_Upgrade_Plan.md) |
+| XRC 共识参数 | [XRC_Consensus_Params_zh.md](./XRC_Consensus_Params_zh.md) | [XRC_Consensus_Params.md](./XRC_Consensus_Params.md) |
 | XRC v1.0.0 发布说明 | [XRC_Release_Notes_v1.0.0_zh.md](./XRC_Release_Notes_v1.0.0_zh.md) | [XRC_Release_Notes_v1.0.0.md](./XRC_Release_Notes_v1.0.0.md) |
 
 外部资料：

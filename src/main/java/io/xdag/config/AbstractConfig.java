@@ -290,6 +290,9 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
         xrcMaxGasLimit = config.hasPath("xrc.maxGasLimit") ? config.getLong("xrc.maxGasLimit") : 10_000_000L;
         xrcMaxPayloadChunks = config.hasPath("xrc.maxPayloadChunks") ? config.getInt("xrc.maxPayloadChunks") : 64;
         xrcAbortHeight = config.hasPath("xrc.abortHeight") ? config.getLong("xrc.abortHeight") : -1L;
+
+        ConsensusParams.validateXrc(network, xrcEnabled, xrcActivationHeight, xrcChainId,
+                xrcMaxGasLimit, xrcMaxPayloadChunks);
     }
 
     @Override

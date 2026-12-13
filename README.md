@@ -213,6 +213,7 @@ English is the default language of the documentation; every document has a Chine
 | DAG-based cryptocurrency paper | [XDAGJ_A_new_DAG_based_cryptocurrency_en.md](./docs/XDAGJ_A_new_DAG_based_cryptocurrency_en.md) | [XDAGJ_A_new_DAG_based_cryptocurrency_zh.md](./docs/XDAGJ_A_new_DAG_based_cryptocurrency_zh.md) (also [FR](./docs/XDAGJ_A_new_DAG_based_cryptocurrency_fr.md)) |
 | XRC smart contracts | [XRC_Smart_Contracts.md](./docs/XRC_Smart_Contracts.md) | [XRC_Smart_Contracts_zh.md](./docs/XRC_Smart_Contracts_zh.md) |
 | XRC mainnet upgrade | [XRC_Mainnet_Upgrade_Plan.md](./docs/XRC_Mainnet_Upgrade_Plan.md) | [XRC_Mainnet_Upgrade_Plan_zh.md](./docs/XRC_Mainnet_Upgrade_Plan_zh.md) |
+| XRC consensus parameters | [XRC_Consensus_Params.md](./docs/XRC_Consensus_Params.md) | [XRC_Consensus_Params_zh.md](./docs/XRC_Consensus_Params_zh.md) |
 | XRC v1.0.0 release notes | [XRC_Release_Notes_v1.0.0.md](./docs/XRC_Release_Notes_v1.0.0.md) | [XRC_Release_Notes_v1.0.0_zh.md](./docs/XRC_Release_Notes_v1.0.0_zh.md) |
 
 External references:
