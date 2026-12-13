@@ -212,7 +212,7 @@ public class XrcGasMarket {
         if (raw != null) {
             return clampBaseFee(bytesToLong(raw));
         }
-        if (height <= lastBlockHeight() + 1) {
+        if (height <= initialLastHeight + 1) {
             // First active block, or a height that predates the gas market.
             return XrcConstants.INITIAL_BASE_FEE;
         }

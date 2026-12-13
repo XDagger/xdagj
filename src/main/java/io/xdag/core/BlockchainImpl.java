@@ -1983,11 +1983,18 @@ public class BlockchainImpl implements Blockchain {
             for (int i = 0; i < remark.getChunkCount(); i++) {
                 Block payload = payloadPool.remove(next);
                 if (payload == null) {
-                    return;
+                    // The block may already have been promoted (for example after a partial
+                    // promotion or a restart); verify it and continue with the next link.
+                    payload = getBlockByHash(next, true);
+                    if (payload == null || !XrcPayload.isPayloadBlock(payload)) {
+                        return;
+                    }
+                    next = XrcPayload.readNext(payload);
+                    continue;
                 }
                 saveBlock(payload);
                 next = XrcPayload.readNext(payload);
-                if (next == null) {
+                if (i < remark.getChunkCount() - 1 && next == null) {
                     return;
                 }
             }
