@@ -38,9 +38,9 @@ that they may execute the EVM in a transient state overlay (nothing is persisted
 | `xdag_getContractStorage` | `address`, `slot` | 32-byte storage value as `0x` hex (zero when unset) |
 | `xdag_getContractAccount` | `address` | `exists`, EVM `nonce`, `codeSize`, ledger balance in native units, ledger nonce |
 | `xdag_callContract` | `from`, `to`, `data`, `gas`, `value` | Read-only call (`eth_call` equivalent); `value` is in native units (1 XDAG = 2^32) |
-| `xdag_getXrcReceipt` | `txHash` | Persisted receipt: `success`, `gasUsed`, `gasPrice`, `feePaid`, `returnData`, `logs`, `error`, `contractAddress` |
+| `xdag_getXrcReceipt` | `txHash` | Persisted receipt: `success`, `gasUsed`, `gasPrice`, `feePaid`, `feeBurned`, `minerFee`, `returnData`, `logs`, `error`, `contractAddress` |
 | `xdag_estimateContractGas` | `from`, `to`, `data`, `value` | Gas estimate with a 12.5% + 5000 margin |
-| `xdag_gasPrice` | – | `baseFee`, `suggestedGasPrice`, `blockGasLimit`, `blockGasTarget`, `lastBlockGasUsed`, `maxGasPrice` |
+| `xdag_gasPrice` | – | `baseFee`, `suggestedGasPrice`, `minBaseFee`, `baseFeeBurned`, `blockGasLimit`, `blockGasTarget`, `lastBlockGasUsed`, `maxGasPrice` |
 | `xdag_personal_deployContract` | `initCodeHex`, `gas`, `gasPrice`, `value`, `passphrase` | Deploy with the node wallet; returns `[txAddress, contractAddress, txHashHex]` |
 | `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `gasPrice`, `value`, `passphrase` | Call with the node wallet; returns `[txAddress, contractAddress, txHashHex]` |
 
@@ -70,6 +70,7 @@ curl -s http://127.0.0.1:10001 -s -X POST -H "Content-Type: application/json" \
   --data '{"jsonrpc":"2.0","method":"xdag_gasPrice","params":[],"id":3}'
 # => {"jsonrpc":"2.0","id":3,"result":{"baseFee":200,"suggestedGasPrice":225,
 #      "blockGasLimit":30000000,"blockGasTarget":15000000,"lastBlockGasUsed":...,
+#      "minBaseFee":100,"baseFeeBurned":true,
 #      "maxGasPrice":1000000000,"gasPriceUnit":"native XDAG units per gas"}}
 
 # receipt of a deployment / call

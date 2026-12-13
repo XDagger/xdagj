@@ -170,8 +170,8 @@ keeps the 512-byte XDAG block format and PoW/DAG consensus intact:
 - deployed contracts, 32-byte storage, events and revert semantics;
 - contract bytecode and calldata are carried by chained payload blocks referenced from a normal
   account transaction (up to 26 KB per transaction);
-- gas market: users bid a gas price against a deterministic base fee, a main block has a 30,000,000
-  gas budget, and used gas is paid to the block miner (no protocol minimum gas fee);
+- gas market: users bid a gas price against a deterministic base fee (floor 100 native units/gas,
+  base-fee part burned, tip paid to the block miner), and a main block has a 30,000,000 gas budget;
 - value uses the exact native ledger unit (1 XDAG = 2^32 units), so contract balances never drift;
 - reorg-safe: every applied contract transaction has an undo journal and a chained state digest;
 - read-only calls, receipts, gas estimation and contract state are available over JSON-RPC and the
@@ -214,6 +214,7 @@ English is the default language of the documentation; every document has a Chine
 | XRC smart contracts | [XRC_Smart_Contracts.md](./docs/XRC_Smart_Contracts.md) | [XRC_Smart_Contracts_zh.md](./docs/XRC_Smart_Contracts_zh.md) |
 | XRC mainnet upgrade | [XRC_Mainnet_Upgrade_Plan.md](./docs/XRC_Mainnet_Upgrade_Plan.md) | [XRC_Mainnet_Upgrade_Plan_zh.md](./docs/XRC_Mainnet_Upgrade_Plan_zh.md) |
 | XRC v1.0.0 release notes | [XRC_Release_Notes_v1.0.0.md](./docs/XRC_Release_Notes_v1.0.0.md) | [XRC_Release_Notes_v1.0.0_zh.md](./docs/XRC_Release_Notes_v1.0.0_zh.md) |
+| XRC security audit remediation | [XRC_Security_Audit_Remediation.md](./docs/XRC_Security_Audit_Remediation.md) | [XRC_Security_Audit_Remediation_zh.md](./docs/XRC_Security_Audit_Remediation_zh.md) |
 | Firefly v0.8.5 release note | [Firefly.md](./Firefly.md) | [Firefly_zh.md](./Firefly_zh.md) |
 
 External references:

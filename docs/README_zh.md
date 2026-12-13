@@ -176,6 +176,7 @@ XDAG：+89Zijf2XsXqbdVK7rdfR4F8+RkHkAPh
 | XRC 智能合约 | [XRC_Smart_Contracts_zh.md](./XRC_Smart_Contracts_zh.md) | [XRC_Smart_Contracts.md](./XRC_Smart_Contracts.md) |
 | XRC 主网升级 | [XRC_Mainnet_Upgrade_Plan_zh.md](./XRC_Mainnet_Upgrade_Plan_zh.md) | [XRC_Mainnet_Upgrade_Plan.md](./XRC_Mainnet_Upgrade_Plan.md) |
 | XRC v1.0.0 发布说明 | [XRC_Release_Notes_v1.0.0_zh.md](./XRC_Release_Notes_v1.0.0_zh.md) | [XRC_Release_Notes_v1.0.0.md](./XRC_Release_Notes_v1.0.0.md) |
+| XRC 安全审计整改 | [XRC_Security_Audit_Remediation_zh.md](./XRC_Security_Audit_Remediation_zh.md) | [XRC_Security_Audit_Remediation.md](./XRC_Security_Audit_Remediation.md) |
 | Firefly v0.8.5 发布说明 | [Firefly_zh.md](../Firefly_zh.md) | [Firefly.md](../Firefly.md) |
 
 外部资料：

@@ -204,8 +204,9 @@ xdag> xrc receipt <txHash>
 
 - `deploy` 打印交易哈希、预测的合约地址、nonce、gas 上限与 gas 出价；`call` 打印交易哈希、
   目标合约与 gas 出价。
-- `gasPrice` 是原生单位/gas 的出价；省略时使用 `xdag_gasPrice` 的建议值。消耗的 gas 支付给主块矿工；
-  没有协议最低 gas 费。`value` 使用原生账本单位（`1 XDAG = 4294967296`）。
+- `gasPrice` 是原生单位/gas 的出价；省略时使用 `xdag_gasPrice` 的建议值。消耗 gas 的 base fee
+  部分销毁，tip 支付给主块矿工；base fee 下限为 100 原生单位/gas。`value` 使用原生账本单位
+  （`1 XDAG = 4294967296`）。
 - `receipt` 接受带 `0x` 前缀的 32 字节交易哈希，并打印执行是否成功、gasUsed、gasPrice、feePaid、
   返回数据、合约地址和日志。
 
@@ -225,6 +226,8 @@ xdag> xrc receipt 0x<64 hex>
   gasUsed   : ...
   gasPrice  : 250 native/gas
   feePaid   : ... native units
+  feeBurned : ... native units (base-fee part, burned)
+  minerFee  : ... native units (tip paid to the miner)
 ```
 
 完整协议文档：[XRC 智能合约规范](XRC_Smart_Contracts_zh.md)。

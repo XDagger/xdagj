@@ -19,7 +19,7 @@
 | 是否可单方面回滚 | 激活前可以；**激活后不可以**（合约状态已写入本地库，单方面回滚会与网络分叉） |
 | 最低升级版本 | `v1.0.0`（本文档对应版本） |
 | 网络能力标识 | `SMART_CONTRACT`（握手时声明，便于发现未升级节点） |
-| gas 模型 | 用户 gas 竞价 + 确定性 base fee；无协议最低 gas 费；主块聚合 gas 上限 |
+| gas 模型 | 用户 gas 竞价 + 确定性 base fee（下限 100，base fee 部分销毁）；主块聚合 gas 上限 |
 
 **结论：必须在激活高度之前完成全网节点升级，否则未升级节点将在激活高度脱离主链。**
 
@@ -40,7 +40,8 @@
 | 主块 gas 目标 | `15,000,000` | 代码常量；达到目标时 base fee 不变 |
 | 初始 base fee | `200` 原生单位/gas | 激活时生效（21,000 gas 约 0.000978 XDAG） |
 | base fee 变化 | 每块最多 `12.5%`（`1/8`） | 代码常量 |
-| base fee 上下限 | `0` / `10,000,000` 原生单位/gas | 代码常量；**没有最低 gas 费** |
+| base fee 上下限 | `100` / `10,000,000` 原生单位/gas | 代码常量；下限防止进入零费用状态 |
+| base fee 销毁 | base fee 部分 100% 销毁 | 代码常量 `BURN_BASE_FEE`；只有 tip 支付给矿工 |
 | payload gas 附加费 | 每个 payload 区块 `5,000` gas | 代码常量 |
 | 单笔 gas 上限 | `10,000,000` | 代码常量，**不可配置** |
 | 协议 payload 上限 | `64` 块（26 KB） | 代码常量，**不可配置** |
@@ -50,7 +51,8 @@
 仍建议统一填写 `10000000` / `64`，便于运维比对。
 
 gas 市场状态（`baseFee`、按高度的 `baseFee/<height>` 与 `gasUsed/<height>`）是存放在 `CONTRACT`
-库中的共识状态；重组时会恢复，但不计入状态摘要；跨节点一致性通过 `xdag_gasPrice` 与监控验证。
+库中的共识状态。主块 gas 用量与下一 base fee 在主块完成时混入状态摘要，并可在重组时恢复。journal
+保留 256 个主块，receipt 保留 8,192 个；更深的回滚不能依赖 journal。
 
 发布时必须提供**带校验和的配置文件**（例如 `xdag-mainnet.conf.sha256`），并在升级公告中公示。
 节点启动时建议在监控中比对 `xdag_xrcStatus` 返回的上述值。
@@ -209,7 +211,9 @@ curl -s http://127.0.0.1:10001 -H 'Content-Type: application/json' \
 
 - `enabled = true`，`activationHeight = <H>`，`evmVersion = byzantium+constantinople`；
 - `lastAppliedHeight` 随主链增长；
-- `baseFee`、`suggestedGasPrice`、`blockGasLimit = 30000000`、`lastBlockGasUsed` 可见且与其他节点一致；
+- `baseFee`（不低于 `100`）、`suggestedGasPrice`、`blockGasLimit = 30000000`、`lastBlockGasUsed`
+  可见且与其他节点一致；
+- `stateCorrupted` 为 `false`；
 - `stateDigest` 与公告的参考值/其他节点一致（首次交易前为全 0）。
 
 ### 5.4 常见问题排查
@@ -235,7 +239,10 @@ curl -s http://127.0.0.1:10001 -H 'Content-Type: application/json' \
 4. **收益**：合约交易手续费仍按既有规则进入主块，矿工收益随合约交易量增长。
 5. **gas 预算打包**：主块 gas 上限为 `30,000,000`；在剩余预算内打包合约交易，并优先选择
    `gasPrice` 更高的交易。放不下的交易会确定性失败且不收费。监控 `xdag_gasPrice.lastBlockGasUsed`。
-6. **建议**：在主网高度 `H - 1000` 时确认矿池节点版本、`xdag_xrcStatus` / `xdag_gasPrice` 与
+6. **准入与 payload 策略**：非法 XRC remark（包括伪造 `XRC1` 备注）会被拒绝；XRC 交易账本金额必须
+   为零；无签名 payload 区块只在内存中缓冲，直到有效交易引用。矿工不应期待 payload 在交易之前
+   已被持久化。
+7. **建议**：在主网高度 `H - 1000` 时确认矿池节点版本、`xdag_xrcStatus` / `xdag_gasPrice` 与
    对等连接正常；在 `H` 后前 100 个主块安排值守。
 
 ---

@@ -125,9 +125,9 @@ XRC 的所有 EVM 价值（`msg.value`、`BALANCE`、`CALL{value:}`、`SELFDESTR
 
 ### 5.2 Gas 市场
 
-XRC **没有协议层的最低 gas 费**。合约交易支付 `gasUsed × gasPrice`，其中 `gasPrice` 是用户以
-原生 XDAG 账本单位/gas 出的价。base fee 是协议保留价，在一个主块内固定，并根据该主块实际消耗的
-聚合 gas 调整；全部费用支付给主块矿工（不销毁，也没有金库）。
+XRC **没有传统的固定最低 gas 费**，用户可以自由出价，但协议设置 100 原生单位/gas 的 base fee
+下限。合约交易支付 `gasUsed × gasPrice`；base fee 部分销毁，只有高于 base fee 的 tip 支付给主块
+矿工。base fee 在一个主块内固定，并根据该主块实际消耗的聚合 gas 调整。
 
 协议常量（代码常量，不可配置）：
 
@@ -136,11 +136,12 @@ XRC **没有协议层的最低 gas 费**。合约交易支付 `gasUsed × gasPri
 | `BLOCK_GAS_LIMIT` | 30,000,000 | 单个主块内所有合约交易的聚合 gas 上限 |
 | `BLOCK_GAS_TARGET` | 15,000,000 | 目标用量（50%）；达到目标时 base fee 不变 |
 | `INITIAL_BASE_FEE` | 200 原生单位/gas | 激活时的 base fee（21,000 gas 约 0.000978 XDAG） |
-| `MIN_BASE_FEE` | 0 | 空块时 base fee 可以降到 0 |
+| `MIN_BASE_FEE` | 100 原生单位/gas | 防止市场衰减到零的下限 |
 | `MAX_BASE_FEE` | 10,000,000 | 协议上限 |
 | `BASE_FEE_CHANGE_DENOMINATOR` | 8 | 每块 base fee 最多变化 12.5% |
 | `MAX_GAS_PRICE` | 1,000,000,000 | 单 gas 最高出价 |
-| `PAYLOAD_BLOCK_GAS` | 每个 payload 区块 5,000 gas | DAG 存储与传播的固有附加费 |
+| `PAYLOAD_GAS_PER_BYTE` | 68 gas/字节 | payload 数据按非零 calldata 计价 |
+| `PAYLOAD_BLOCK_GAS` | 每个 payload 区块 28,288 gas | 416 payload 字节 × 68 gas |
 | `DEFAULT_MAX_GAS_LIMIT` | 10,000,000 | 单笔交易 gas 上限 |
 
 base fee 调整（每个主块，在所有合约交易执行完成后）：
@@ -150,25 +151,31 @@ target = 15,000,000
 if gasUsed == target: next = baseFee
 if gasUsed > target:  next = baseFee + max(1, baseFee * (gasUsed - target) / target / 8)
 if gasUsed < target:  next = baseFee - max(1, baseFee * (target - gasUsed) / target / 8)
-next = clamp(next, 0, 10,000,000)
+next = clamp(next, MIN_BASE_FEE, 10,000,000)
 ```
 
 区块 `H` 使用的 base fee 在区块开始时固定，并随该区块的 gas 用量一起持久化。主链重组会恢复
-前一区块的值。
+前一区块的值。每笔费用中的 base fee 部分销毁，只有高于 base fee 的 tip 支付给矿工（EIP-1559 风格）；
+没有 coinbase 的主块销毁全部费用。
 
 打包与结算规则：
 
+- 交易必须通过完整准入校验：payload 链、信封哈希、版本、链 ID、sender 与 nonce 均有效；非法
+  XRC remark 会被拒绝，不能回退为免费账本转账；
+- 账本 INPUT/OUTPUT 金额必须全部为零；合约价值只由信封携带，失败时随 EVM 帧回滚；
 - `gasPrice` 必须为正，且不低于应用该交易的主块的 base fee；
 - 交易 gas limit 必须能放进主块剩余的聚合 gas 预算；一个主块内所有合约交易的 gasUsed 之和
   不得超过 30,000,000；
-- 固有成本 = EVM 基础成本（CALL 21,000，CREATE 53,000）+ calldata（零字节 4 gas，非零字节
-  68 gas）+ 每个 payload 区块 5,000 gas；gas limit 必须覆盖该成本；
+- 固有成本 = EVM 基础成本（CALL 21,000，CREATE 53,000）+ 80 字节信封头（每字节 4/68 gas）+
+  calldata（零字节 4 gas，非零字节 68 gas）+ payload 按 68 gas/字节 + 顶层 calldata 内存扩展；
+  gas limit 必须覆盖该成本；
 - 执行开始时发送方余额必须覆盖 `value + gasLimit × gasPrice`；执行器先冻结最大 gas 费用，
-  按出价退还未使用的 gas，并把 `gasUsed × gasPrice` 支付给主块 coinbase；
+  按出价退还未使用的 gas。实际消耗的 `gasUsed × gasPrice` 中，base fee 部分销毁，tip 支付给主块
+  coinbase；
 - revert 或 out-of-gas 时合约状态与转账回滚，但已消耗的 gas 仍然要支付（以太坊语义）；
 - 出价低于 base fee、主块聚合 gas 超限、固有 gas 不足或余额不足时，交易失败且**不收取**
   gas 费（矿工打包了无法执行的交易）；
-- 未使用的 gas 按出价退还；没有单独的 priority fee 字段，也不销毁；
+- 未使用的 gas 按出价退还；实际消耗 gas 的 base fee 部分销毁；
 - 普通 XDAG 转账仍使用 0.1 XDAG 的固定账本费，不属于 gas 市场。
 
 base fee 为 200 原生单位/gas 时的费用示例（忽略 ±12.5% 调整）：
@@ -199,8 +206,10 @@ base fee 为 200 原生单位/gas 时的费用示例（忽略 ±12.5% 调整）�
 **时间戳必须严格递减**：XDAG 的区块校验要求被引用区块时间早于引用者，因此链头时间戳最大，
 沿链向后每块减 1。链头时间戳 = 交易区块时间戳 − 1。
 
-**同步**：payload 区块就是普通区块，会被 `BlockStore` 按时间索引存储；交易区块引用链头后，
-其他节点在同步交易区块时发现缺失的父区块，会按标准 `NO_PARENT` 流程拉取整条链。
+**同步**：payload 区块先进入有界内存池，在有效交易引用该链之前**不会**写入 `BlockStore`，
+也不会被转发；缓冲期间按哈希响应 peer 请求，交易连接时再提升为持久化区块。这样无签名数据不会
+免费占用持久化存储和转发带宽。交易区块引用链头；其他节点同步交易区块时发现缺失的父区块，会按
+标准 `NO_PARENT` 流程拉取整条链。
 
 ## 7. 合约地址
 
@@ -242,9 +251,11 @@ contractAddress20 = keccak256(rlp([sender20, txNonce]))[12:]
 |---|---|---|
 | `0x01` | `addr20` | `nonce(8) + codeLen + code` |
 | `0x02` | `addr20 + slot32` | 32 字节 storage 值 |
-| `0x03` | `txHash32` | receipt（成功/失败、gasUsed、gasPrice、feePaid、returnData、logs、error） |
+| `0x03` | `txHash32` | receipt（成功/失败、gasUsed、gasPrice、feePaid、feeBurned、minerFee、returnData、logs、error） |
 | `0x04` | `txHash32` | undo journal（每个被改 key 的前像 + 余额前像 + 新旧状态摘要） |
 | `0x05` | 名称 | `stateDigest` / `lastHeight` / `currentBaseFee` / `baseFee/<height>` / `gasUsed/<height>` 等元数据 |
+| `0x06` | `height + txHash32` | journal 高度索引，用于清理超过 256 块重组窗口的记录 |
+| `0x07` | `height + txHash32` | receipt 高度索引，用于清理 8,192 个主块之前的回执 |
 
 合约余额不在该库中：所有余额通过 `AddressStore` 的**原始原生单位**读写
 （`getBalanceRaw` / `setBalanceRaw`），与 XDAG 账本共用同一份余额。
@@ -255,6 +266,12 @@ contractAddress20 = keccak256(rlp([sender20, txNonce]))[12:]
 
 ```
 newDigest = sha256(oldDigest || txHash || sorted(keyLen || key || valueLen || value) ...)
+```
+
+主块完成时还会追加 gas 市场结果：
+
+```
+newDigest = sha256(oldDigest || "gas" || height(8) || gasUsed(8) || baseFee(8) || nextBaseFee(8))
 ```
 
 初始摘要为 32 字节 0。它不是区块头中的状态根，也不参与 PoW 共识，但可作为**跨节点一致性审计**
@@ -312,7 +329,7 @@ xrc.abortHeight = -1             # 仅测试网应急刹车
 | `xdag_getContractStorage` | `address`, `slot` | storage 槽值（32 字节 hex） |
 | `xdag_getContractAccount` | `address` | nonce、codeSize、exists、原生单位余额 |
 | `xdag_callContract` | `from`, `to`, `data`, `gas`, `value` | 只读调用（类似 `eth_call`），不落盘 |
-| `xdag_getXrcReceipt` | `txHash` | receipt：success、gasUsed、gasPrice、feePaid、returnData、logs、error |
+| `xdag_getXrcReceipt` | `txHash` | receipt：success、gasUsed、gasPrice、feePaid、feeBurned、minerFee、returnData、logs、error |
 | `xdag_estimateContractGas` | `from`, `to`, `data`, `value` | gas 估算（含 12.5% + 5000 余量） |
 | `xdag_personal_deployContract` | `initCodeHex`, `gas`, `gasPrice`, `value`, `passphrase` | 用节点默认钱包部署（返回 `[txAddress, contractAddress, txHashHex]`） |
 | `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `gasPrice`, `value`, `passphrase` | 用节点默认钱包调用（返回 `[txAddress, contractAddress, txHashHex]`） |
@@ -375,8 +392,9 @@ service.submit(call);
 ## 13. 限制与已知问题（v1）
 
 1. **无状态根共识**：state digest 只用于审计/重组恢复，未写入主块头；跨节点一致性依赖运维比对。
-2. **base fee 不计入状态摘要**：base fee 与每主块 gas 用量持久化在 `CONTRACT` 库并可在重组时恢复，
-   但没有写入状态摘要；gas 市场的跨节点一致性依赖 `xdag_gasPrice` 与运维监控。
+2. **gas 市场状态与重组窗口**：每主块 gas 用量与下一 base fee 在主块完成时混入状态摘要，并可在
+   重组时恢复。journal 保留 256 个主块，receipt 保留 8,192 个主块；更深的重组需要重新同步或
+   一致快照。
 3. **矿工打包尚未感知 gas 预算**：orphan 池按最大 gas 出价排序，但矿工仍可能打包超过主块 gas 预算的
    交易；超出部分会确定性失败且不收取 gas 费。矿工在构造主块时应参考 `xdag_gasPrice` 与剩余 gas。
 4. **合约大小上限 26 KB（64 区块）**：`xrc.maxPayloadChunks` 可下调，不能超过协议常量 64；
@@ -388,14 +406,14 @@ service.submit(call);
    生产环境建议只在激活高度之前制作快照，之后依靠完整区块重放。
 7. **单条 payload 链**：一笔交易只允许一个链头；批量合约调用需拆成多笔交易。
 8. **EVM 版本固定**：暂不支持 London/Berlin 之后的 opcode 与费用规则；升级需硬分叉。
-9. **崩溃一致性**：合约状态库使用 RocksDB WriteBatch；余额库与合约库不在同一事务中，
-   极端断电窗口依赖 journal 前像恢复（启动时自动清理未应用的 journal）。每主块的 base fee/gas 用量
-   记录在主块完成时写入；该窗口内崩溃可能使本地 base fee 落后一个区块，此时需要从一致快照重启或重新同步。
+9. **崩溃一致性**：合约状态库使用 RocksDB WriteBatch；余额库与合约库不在同一事务中，极端断电
+   窗口依赖 journal 前像恢复。每笔合约交易与进行中的主块 gas 记录原子写入，启动时恢复，并确定性补齐
+   空块崩溃缺口。回滚失败会设置持久的 `stateCorrupted` 标志，节点拒绝继续执行合约直到重新同步。
 
 ## 14. 未来工作
 
 - 状态根（Merkle-Patricia / Verkle）写入主块，实现轻客户端验证；
-- 在 base fee 市场之上可选的 priority fee / 销毁策略；
+- base fee 市场之上的进一步费用策略（例如 priority fee 拍卖）；
 - 矿工按 gas 预算选择交易；
 - ERC-20/721 标准注册表与浏览器索引；
 - 合约事件索引（logs 目前存放在 receipt 中，可另建按地址/主题的索引库）；

@@ -20,7 +20,7 @@
 | Can it be rolled back unilaterally | Yes before activation; **no after activation** (contract state is already written to local databases, and a unilateral rollback would fork away from the network) |
 | Minimum upgrade version | `v1.0.0` (the version this document corresponds to) |
 | Network capability flag | `SMART_CONTRACT` (advertised during the handshake, to make unupgraded nodes easier to spot) |
-| Gas model | User gas bids plus a deterministic base fee; no protocol minimum gas fee; per-main-block aggregate gas limit |
+| Gas model | User gas bids plus a deterministic base fee (floor 100, base-fee part burned); per-main-block aggregate gas limit |
 
 **Conclusion: the whole network must complete the node upgrade before the activation height, otherwise unupgraded nodes will leave the main chain at the activation height.**
 
@@ -41,7 +41,8 @@ The following parameters enter the transaction validity/execution path; **any no
 | Block gas target | `15,000,000` | Code constant; base fee is unchanged at the target |
 | Initial base fee | `200` native units/gas | Code constant at activation (about 0.000978 XDAG per 21,000 gas) |
 | Base fee change | `12.5%` per block (`1/8`) | Code constant |
-| Min / max base fee | `0` / `10,000,000` native units/gas | Code constants; there is **no minimum gas fee** |
+| Min / max base fee | `100` / `10,000,000` native units/gas | Code constants; the floor prevents a zero-fee regime |
+| Base-fee burn | 100% of the base-fee part | Code constant `BURN_BASE_FEE`; only the tip is paid to the miner |
 | Payload gas surcharge | `5,000` gas per payload block | Code constant |
 | Per-transaction gas cap | `10,000,000` | Code constant, **not configurable** |
 | Protocol payload cap | `64` blocks (26 KB) | Code constant, **not configurable** |
@@ -52,8 +53,9 @@ node still validates transactions against the protocol caps, so no consensus div
 release configuration should still use `10000000` / `64` uniformly, to make operational comparison easier.
 
 The gas market state (`baseFee`, per-height `baseFee/<height>` and `gasUsed/<height>`) is consensus
-state stored in the `CONTRACT` database. It is restored on reorganization, but it is not part of the
-state digest; cross-node consistency is verified through `xdag_gasPrice` and monitoring.
+state stored in the `CONTRACT` database. The block gas usage and next base fee are mixed into the
+state digest at block finish and restored on reorganization. Journals are retained for 256 main
+blocks and receipts for 8,192; nodes should not rely on deeper journal-based rollback.
 
 The release must provide **checksummed configuration files** (for example `xdag-mainnet.conf.sha256`)
 and publish them in the upgrade announcement. When a node starts, it is recommended to compare the
@@ -253,7 +255,11 @@ Confirm:
 5. **Gas-aware packing**: the block gas limit is `30,000,000`; pack contract transactions within the
    remaining budget and prefer higher `gasPrice` bids. Transactions that do not fit fail
    deterministically without a gas charge. Monitor `xdag_gasPrice.lastBlockGasUsed`.
-6. **Recommendation**: at main-chain height `H - 1000`, confirm that pool node versions,
+6. **Admission and payload policy**: invalid XRC remarks (including forged `XRC1` memos) are rejected,
+   XRC transactions must have zero ledger amounts, and unsigned payload blocks are buffered in memory
+   only until a valid transaction references them. Miners should not expect payload blocks to be
+   persisted before the transaction.
+7. **Recommendation**: at main-chain height `H - 1000`, confirm that pool node versions,
    `xdag_xrcStatus` / `xdag_gasPrice` and peer connections are normal; arrange on-call staffing for
    the first 100 main blocks after `H`.
 

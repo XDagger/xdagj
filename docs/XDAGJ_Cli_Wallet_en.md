@@ -206,8 +206,9 @@ xdag> xrc receipt <txHash>
 - `deploy` prints the transaction hash, the predicted contract address, the nonce, the gas limit and
   the gas bid. `call` prints the transaction hash, the target contract and the gas bid.
 - `gasPrice` is a bid in native units per gas; when omitted the node uses the suggested price from
-  `xdag_gasPrice`. The consumed gas is paid to the main block miner; there is no protocol minimum gas
-  fee. `value` is expressed in the native ledger unit (`1 XDAG = 4294967296`).
+  `xdag_gasPrice`. The base-fee part of the consumed gas is burned and the tip is paid to the main
+  block miner; the base fee has a 100 native-unit/gas floor. `value` is expressed in the native ledger
+  unit (`1 XDAG = 4294967296`).
 - `receipt` accepts a `0x`-prefixed 32-byte transaction hash and prints success, gas used, gas price,
   fee paid, return data, contract address and logs.
 
@@ -227,6 +228,8 @@ xdag> xrc receipt 0x<64 hex>
   gasUsed   : ...
   gasPrice  : 250 native/gas
   feePaid   : ... native units
+  feeBurned : ... native units (base-fee part, burned)
+  minerFee  : ... native units (tip paid to the miner)
 ```
 
 Full protocol documentation: [XRC_Smart_Contracts.md](XRC_Smart_Contracts.md).

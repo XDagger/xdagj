@@ -14,8 +14,8 @@
   are carried by chained payload blocks referenced from a normal account transaction; the XDAG
   block signature authenticates the whole operation.
 - **Gas market**: users bid `gasPrice` (native units per gas); a deterministic base fee adjusts from
-  the aggregate gas used by each main block, there is no protocol minimum gas fee, and the whole
-  `gasUsed × gasPrice` is paid to the main block miner.
+  the aggregate gas used by each main block, with a 100 native-unit/gas floor. The base-fee part of
+  every payment is burned and only the tip is paid to the main block miner.
 - **Per-main-block gas limit**: all contract transactions applied by one main block share a
   `30,000,000` gas budget, with a `15,000,000` target driving the base fee.
 - **Exact value accounting**: contract balances use the native XDAG ledger unit
@@ -26,7 +26,11 @@
 - **RPC and CLI**: read-only calls, storage/code/account queries, receipts with logs, gas
   estimation and personal deploy/call methods; `xrc` command group in the CLI wallet.
 - **Deterministic failure handling**: revert, out-of-gas and insufficient balance produce a failed
-  receipt and leave the state digest unchanged.
+  receipt and leave contract state unchanged, while the consumed gas is still charged.
+- **Security hardening from the XRC/Gas audit**: strict admission of XRC remarks, zero ledger value
+  links, a bounded payload memory pool, base-fee burning, EIP-161 dead-account gas, safe CREATE
+  semantics, RPC compute limits, journal/receipt retention and state-corruption protection. See
+  [XRC_Security_Audit_Remediation.md](XRC_Security_Audit_Remediation.md).
 
 ## Compatibility
 
@@ -78,7 +82,7 @@ xdag> xrc receipt <txHash>
 
 ## Tests
 
-- 540 automated tests pass (`mvn -o test`), including:
+- 553 automated tests pass (`mvn -o test`), including:
   - the ported EVM opcode/precompile/transaction test suites (276 tests);
   - XRC envelope, payload chain, address derivation and unit tests;
   - end-to-end integration: deploy, call, storage, revert, out-of-gas, reorg rollback, journal
@@ -87,10 +91,14 @@ xdag> xrc receipt <txHash>
 ## Known limitations (v1)
 
 - The state digest is not a consensus block-header state root (auditing aid only).
-- The base fee and per-block gas usage are not part of the state digest (auditing is done through
-  `xdag_gasPrice` and monitoring).
+- Undo journals are retained for 256 main blocks and receipts for 8,192; a deeper reorg requires a
+  resync or a consistent snapshot.
 - Miner transaction selection is ordered by the maximum gas bid but is not yet block-gas-aware;
   ineligible transactions fail without a gas charge.
+- The local pending nonce advances at submission; if a transaction is never mined the wallet can have
+  a nonce gap and should rebuild from the on-chain executed nonce.
+- Unsigned payload blocks are kept in a bounded memory pool and only promoted when a valid
+  transaction references them; a long-delayed transaction may need its payload chain rebroadcast.
 - Payload is limited to 64 chained blocks (26 KB) per transaction.
 - Pre-1.0.0 nodes cannot follow the chain after activation.
 - The snapshot tool does not include the `CONTRACT` database yet; use pre-activation snapshots or
