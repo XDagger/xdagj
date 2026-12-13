@@ -134,6 +134,31 @@ public class XrcEngine {
         }
         recoverPendingJournals();
         validateSnapshotCompatibility();
+        if (stateCorrupted || contractStore.getMeta(XrcContractStore.META_STATE_CORRUPTED) != null) {
+            stateCorrupted = true;
+            throw new IllegalStateException(
+                    "contract state is marked corrupted; resync from a clean snapshot is required");
+        }
+    }
+
+    /**
+     * Persists the fail-stop marker before any further state can be advanced. A restart sees the
+     * marker and refuses to start instead of extending an unknown state.
+     */
+    private void markCorrupted(String reason, Throwable error) {
+        stateCorrupted = true;
+        try {
+            contractStore.putMeta(XrcContractStore.META_STATE_CORRUPTED,
+                    reason.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Throwable markerFailure) {
+            log.error("Failed to persist the XRC corruption marker", markerFailure);
+        }
+        if (error == null) {
+            log.error("{}; contract state requires a resync", reason);
+        } else {
+            log.error("{}{}; contract state requires a resync", reason,
+                    error.getMessage() == null ? "" : ": " + error.getMessage(), error);
+        }
     }
 
     /**
@@ -268,27 +293,38 @@ public class XrcEngine {
         private final Bytes32 missingRef;
         private final long gasPrice;
         private final long gasLimit;
+        private final Bytes sender;
+        private final BigInteger value;
+        private final long intrinsicGas;
 
         private TxValidation(TxValidationStatus status, String error, Bytes32 missingRef,
-                             long gasPrice, long gasLimit) {
+                             long gasPrice, long gasLimit, Bytes sender, BigInteger value,
+                             long intrinsicGas) {
             this.status = status;
             this.error = error;
             this.missingRef = missingRef;
             this.gasPrice = gasPrice;
             this.gasLimit = gasLimit;
+            this.sender = sender;
+            this.value = value;
+            this.intrinsicGas = intrinsicGas;
         }
 
-        public static TxValidation valid(long gasPrice, long gasLimit) {
-            return new TxValidation(TxValidationStatus.VALID, "", null, gasPrice, gasLimit);
+        public static TxValidation valid(long gasPrice, long gasLimit, Bytes sender,
+                                         BigInteger value, long intrinsicGas) {
+            return new TxValidation(TxValidationStatus.VALID, "", null, gasPrice, gasLimit,
+                    sender, value, intrinsicGas);
         }
 
         public static TxValidation incomplete(Bytes32 missingRef) {
             return new TxValidation(TxValidationStatus.INCOMPLETE,
-                    "waiting for payload block " + missingRef.toHexString(), missingRef, 0, 0);
+                    "waiting for payload block " + missingRef.toHexString(), missingRef, 0, 0,
+                    null, BigInteger.ZERO, 0);
         }
 
         public static TxValidation invalid(String error) {
-            return new TxValidation(TxValidationStatus.INVALID, error, null, 0, 0);
+            return new TxValidation(TxValidationStatus.INVALID, error, null, 0, 0,
+                    null, BigInteger.ZERO, 0);
         }
 
         public boolean isValid() {
@@ -327,6 +363,32 @@ public class XrcEngine {
      * ledger value for free.
      */
     public TxValidation validateTransaction(Block txBlock) {
+        return applyAdmissionCheck(validateTransactionStructure(txBlock));
+    }
+
+    /**
+     * Stateful admission predicates: the sender must be able to pay for the value plus the
+     * maximum gas cost. This is deliberately not cached because balances change over time.
+     */
+    private TxValidation applyAdmissionCheck(TxValidation validation) {
+        if (!validation.isValid()) {
+            return validation;
+        }
+        BigInteger maxGasCost = BigInteger.valueOf(validation.gasLimit)
+                .multiply(BigInteger.valueOf(validation.gasPrice));
+        BigInteger required = validation.value.add(maxGasCost);
+        BigInteger balance = ledger.getBalance(validation.sender);
+        if (balance.compareTo(required) < 0) {
+            return TxValidation.invalid("insufficient balance: need " + required
+                    + " native units, have " + balance);
+        }
+        return validation;
+    }
+
+    /**
+     * Deterministic, cacheable structural validation of an XRC transaction.
+     */
+    private TxValidation validateTransactionStructure(Block txBlock) {
         if (!isEnabled() || txBlock == null || txBlock.getInfo() == null) {
             return TxValidation.invalid("XRC is not enabled");
         }
@@ -373,7 +435,13 @@ public class XrcEngine {
             }
             envelope.validate(chainId, PROTOCOL_MAX_GAS_LIMIT);
             envelope.validateAgainst(txNonce, sender20);
-            TxValidation valid = TxValidation.valid(envelope.getGasPrice(), envelope.getGasLimit());
+            long intrinsic = XrcService.intrinsicGas(envelope, remark.getChunkCount());
+            if (envelope.getGasLimit() < intrinsic) {
+                return cache(cacheKey, TxValidation.invalid("gas limit " + envelope.getGasLimit()
+                        + " is below the intrinsic cost " + intrinsic));
+            }
+            TxValidation valid = TxValidation.valid(envelope.getGasPrice(), envelope.getGasLimit(),
+                    sender20, BigInteger.valueOf(envelope.getValue()), intrinsic);
             return cache(cacheKey, valid);
         } catch (XrcValidationException e) {
             if (e.getMissingRef() != null) {
@@ -397,7 +465,7 @@ public class XrcEngine {
      * Whether a block commits a fully validated XRC contract operation.
      */
     public boolean isXrcTransaction(Block block) {
-        return validateTransaction(block).isValid();
+        return validateTransactionStructure(block).isValid();
     }
 
     // ------------------------------------------------------------------
@@ -452,10 +520,13 @@ public class XrcEngine {
         long height = mainBlock.getInfo().getHeight();
         if (isActivated(height)) {
             byte[] oldDigest = contractStore.get(XrcContractStore.metaKey(gasDigestKey(height)));
-            if (oldDigest != null) {
-                contractStore.putMeta(XrcContractStore.META_STATE_DIGEST, oldDigest);
-                contractStore.delete(XrcContractStore.metaKey(gasDigestKey(height)));
+            if (oldDigest == null) {
+                markCorrupted("missing gas digest for activated block at height " + height, null);
+                throw new IllegalStateException("missing gas digest for height " + height
+                        + "; resync required");
             }
+            contractStore.putMeta(XrcContractStore.META_STATE_DIGEST, oldDigest);
+            contractStore.delete(XrcContractStore.metaKey(gasDigestKey(height)));
             gasMarket.unwindBlock(height);
             contractStore.putMeta(XrcContractStore.META_LAST_HEIGHT, longToBytes(height - 1));
         }
@@ -518,9 +589,7 @@ public class XrcEngine {
         try {
             return execute(txBlock, mainBlock, remark, context);
         } catch (Throwable t) {
-            stateCorrupted = true;
-            log.error("XRC execution failed for tx {}; contract state requires a resync",
-                    txBlock.getHashLow().toHexString(), t);
+            markCorrupted("XRC execution failed for tx " + txBlock.getHashLow().toHexString(), t);
             return XrcExecutionResult.failed("internal error: " + t.getMessage(), null);
         }
     }
@@ -889,9 +958,7 @@ public class XrcEngine {
         try {
             revertInternal(txBlock);
         } catch (Throwable t) {
-            stateCorrupted = true;
-            log.error("Failed to revert XRC transaction {}; contract state requires a resync",
-                    txBlock.getHashLow().toHexString(), t);
+            markCorrupted("Failed to revert XRC transaction " + txBlock.getHashLow().toHexString(), t);
         }
     }
 
@@ -913,6 +980,9 @@ public class XrcEngine {
             }
             log.debug("Reverted XRC transaction {} at height {}", Bytes32.wrap(txHash).toHexString(),
                     journal.getMainHeight());
+        } else {
+            throw new IllegalStateException("missing undo journal for applied XRC transaction "
+                    + Bytes32.wrap(txHash).toHexString());
         }
         byte[] receiptBytes = contractStore.get(XrcContractStore.receiptKey(Bytes.wrap(txHash)));
         contractStore.delete(XrcContractStore.receiptKey(Bytes.wrap(txHash)));
@@ -983,17 +1053,15 @@ public class XrcEngine {
                     // A journal above the applied height must extend the current digest. If it
                     // matches neither the pre-image nor the post-image, a state write was lost or
                     // reordered; fail stop instead of extending an unknown state.
-                    stateCorrupted = true;
-                    log.error("XRC journal {} at height {} matches neither the current nor the "
-                                    + "previous state digest; contract state requires a resync",
-                            Bytes32.wrap(journal.getTxHash()).toHexString(), journal.getMainHeight());
+                    markCorrupted("XRC journal " + Bytes32.wrap(journal.getTxHash()).toHexString()
+                            + " at height " + journal.getMainHeight()
+                            + " matches neither the current nor the previous state digest", null);
                     return;
                 }
                 // Otherwise this is a committed journal retained for the 256-block reorg window.
             }
         } catch (Throwable t) {
-            stateCorrupted = true;
-            log.error("Failed to recover pending XRC journals; contract state requires a resync", t);
+            markCorrupted("Failed to recover pending XRC journals", t);
         }
     }
 
@@ -1160,6 +1228,10 @@ public class XrcEngine {
      */
     public XrcExecutionResult call(Bytes from20, Bytes to20, Bytes data, long gas, long value,
                                    boolean create, long gasCap) {
+        if (stateCorrupted) {
+            return XrcExecutionResult.failed(
+                    "contract state is corrupted; resync required", null);
+        }
         if (!readOnlySlots.tryAcquire()) {
             return XrcExecutionResult.failed("node is busy executing read-only contract calls", null);
         }

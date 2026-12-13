@@ -310,6 +310,23 @@ newDigest = sha256(oldDigest || "gas" || height(8) || gasUsed(8) || baseFee(8) |
 EVM 规格固定为 **Byzantium + Constantinople 扩展**（`CREATE2`、`SHL/SHR/SAR`、EIP-1283 净计量），
 在 `XrcEngine.EVM_VERSION` 中常量声明。任何变更都必须通过协议升级。
 
+### 8.4 准入与 fail-stop
+
+交易进入主链前，节点会检查：
+
+1. remark/信封版本、操作码、哈希承诺、chain id 与 payload 大小；
+2. `gasLimit >= intrinsicGas(envelope, chunkCount)` 且 `gasLimit <= 10,000,000`；
+3. 信封 sender 等于唯一的 INPUT 地址，信封 nonce 等于交易 nonce；
+4. 区块自身签名覆盖账户输入，且在 `NO_PARENT` 路径之前检查，未签名数据会被拒绝而不会触发
+   `GET_BLOCK`；
+5. 发送方余额 >= `value + gasLimit * gasPrice`，执行时 `gasPrice >= baseFee`。
+
+准入阶段不会把 payload 区块写入区块库；它们只进入有界 payload 池，直到交易被主块应用时才持久化。
+
+当合约状态不再可信（undo journal 或 gas digest 缺失、journal 无法恢复、回滚失败）时，引擎会写入
+持久化的 `stateCorrupted` 标记，拒绝区块导入、停止出块、禁用 XRC RPC，并在节点从干净快照重新同步
+之前拒绝再次启动。
+
 ## 9. 激活与兼容性
 
 - 配置项（`xdag-*.conf`）：
@@ -411,8 +428,8 @@ service.submit(call);
 
 1. **无状态根共识**：state digest 只用于审计/重组恢复，未写入主块头；跨节点一致性依赖运维比对。
 2. **gas 市场状态与重组窗口**：每主块 gas 用量与下一 base fee 在主块完成时混入状态摘要，并可在
-   重组时恢复。journal 保留 256 个主块，receipt 保留 8,192 个主块；更深的重组需要重新同步或
-   一致快照。
+   重组时恢复。journal 保留 256 个主块，receipt 保留 8,192 个主块。超过 journal 窗口的重组会在
+   任何 unwind 之前被拒绝；恢复需要重新同步或使用一致的快照。
 3. **矿工打包尚未感知 gas 预算**：orphan 池按最大 gas 出价排序，但矿工仍可能打包超过主块 gas 预算的
    交易；超出部分会确定性失败且不收取 gas 费。矿工在构造主块时应参考 `xdag_gasPrice` 与剩余 gas。
 4. **合约大小上限 26 KB（64 区块）**：`xrc.maxPayloadChunks` 可下调，不能超过协议常量 64；

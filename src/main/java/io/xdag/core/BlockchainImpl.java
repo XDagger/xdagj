@@ -303,6 +303,14 @@ public class BlockchainImpl implements Blockchain {
         try {
             ImportResult result = ImportResult.IMPORTED_NOT_BEST;
 
+            // Fail stop: a node whose contract state is inconsistent must not extend the chain.
+            if (xrcEngine != null && xrcEngine.isStateCorrupted()) {
+                result = ImportResult.INVALID_BLOCK;
+                result.setErrorInfo("Contract state is corrupted; resync required");
+                log.error("Rejecting block import: contract state is corrupted and requires a resync");
+                return result;
+            }
+
             // Validate block type
             long type = block.getType() & 0xf;
             if (kernel.getConfig() instanceof MainnetConfig) {
@@ -585,6 +593,20 @@ public class BlockchainImpl implements Blockchain {
 
                 // Find common ancestor
                 Block blockRef = findAncestor(block, isSyncFixFork(xdagStats.nmain));
+
+                if (xrcEngine != null && xrcEngine.isActivated(currentHeight)) {
+                    long ancestorHeight = blockRef == null ? -1 : blockRef.getInfo().getHeight();
+                    if (!isReorgWithinJournalWindow(currentHeight, ancestorHeight)) {
+                        result = ImportResult.INVALID_BLOCK;
+                        result.setHashlow(block.getHashLow());
+                        result.setErrorInfo("Reorg depth " + (currentHeight - ancestorHeight)
+                                + " exceeds the " + XrcConstants.JOURNAL_RETENTION_BLOCKS
+                                + "-block journal window; resync required");
+                        log.error("Refusing reorg from height {} to {}: deeper than the journal window;"
+                                        + " resync required", currentHeight, ancestorHeight);
+                        return result;
+                    }
+                }
 
                 // Unwind main chain to ancestor
                 unWindMain(blockRef);
@@ -1084,6 +1106,10 @@ public class BlockchainImpl implements Blockchain {
             log.debug("now pretop : {}", xdagTopStatus.getPreTop() == null ? "null" : Bytes32.wrap(xdagTopStatus.getPreTop()).toHexString());
             for (Block tmp = getBlockByHash(Bytes32.wrap(xdagTopStatus.getTop()), true); tmp != null
                     && !blockEqual(block, tmp); tmp = getMaxDiffLink(tmp, true)) {
+                if (xrcEngine != null && xrcEngine.isStateCorrupted()) {
+                    log.error("Main-chain unwind aborted: contract state is corrupted and requires a resync");
+                    return;
+                }
                 BlockInfo info = blockStore.getBlockInfo(tmp.getHashLow());
                 if (info != null) {
                     tmp.getInfo().setFee(info.getFee());
@@ -1449,7 +1475,13 @@ public class BlockchainImpl implements Blockchain {
             // The gas-market digest must be restored before transaction journals are reverted,
             // because each journal restores the digest that existed before its transaction.
             if (xrcEngine != null) {
-                xrcEngine.unwindBlock(block);
+                try {
+                    xrcEngine.unwindBlock(block);
+                } catch (RuntimeException e) {
+                    log.error("XRC unwind failed at height {}, aborting the main-chain unwind",
+                            block.getInfo().getHeight(), e);
+                    return;
+                }
             }
             unApplyBlock(block, true);
 
@@ -2040,6 +2072,14 @@ public class BlockchainImpl implements Blockchain {
     @Override
     public XdagStats getXdagStats() {
         return this.xdagStats;
+    }
+
+    /**
+     * Whether the contract state can be unwound from {@code currentHeight} back to the common
+     * ancestor with the journals still on disk.
+     */
+    static boolean isReorgWithinJournalWindow(long currentHeight, long ancestorHeight) {
+        return currentHeight - ancestorHeight <= XrcConstants.JOURNAL_RETENTION_BLOCKS;
     }
 
     public boolean canUseInput(Block block) {

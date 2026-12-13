@@ -604,6 +604,76 @@ public class XrcIntegrationTest {
         engine.getContractStore().delete(XrcContractStore.journalKey(Bytes.wrap(txHash)));
     }
 
+    @Test
+    public void testPayloadsAreNotPersistedBeforeTransactionApply() throws Exception {
+        XrcService.Submission submission = service.deploy(key, UInt64.ONE, 1_000_000, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray(), XAmount.ZERO);
+        List<Block> payloads = submission.getPayloadBlocks();
+        for (int i = payloads.size() - 1; i >= 0; i--) {
+            ImportResult result = blockchain.tryToConnect(payloads.get(i));
+            assertEquals(ImportResult.IN_MEM, result);
+        }
+        for (Block payload : payloads) {
+            assertNull("payload must stay in the pool until the transaction is applied",
+                    kernel.getBlockStore().getBlockByHash(payload.getHashLow(), true));
+        }
+        assertNull(kernel.getBlockStore()
+                .getBlockByHash(submission.getTransactionBlock().getHashLow(), true));
+
+        connectAndApply(submission);
+
+        for (Block payload : payloads) {
+            assertNotNull("promoted payloads must be persisted",
+                    kernel.getBlockStore().getBlockByHash(payload.getHashLow(), true));
+        }
+    }
+
+    @Test
+    public void testInsufficientBalanceIsRejectedAtAdmission() throws Exception {
+        XrcService.Submission submission = service.deploy(key, UInt64.ONE, 1_000_000,
+                Long.MAX_VALUE, Bytes.fromHexString(RETURN42_INIT).toArray());
+        List<Block> payloads = submission.getPayloadBlocks();
+        for (int i = payloads.size() - 1; i >= 0; i--) {
+            blockchain.tryToConnect(payloads.get(i));
+        }
+
+        XrcEngine.TxValidation validation = engine.validateTransaction(submission.getTransactionBlock());
+
+        assertFalse(validation.isValid());
+        assertTrue(validation.getError(), validation.getError().contains("insufficient balance"));
+
+        assertEquals(ImportResult.INVALID_BLOCK,
+                blockchain.tryToConnect(submission.getTransactionBlock()));
+        for (Block payload : payloads) {
+            assertNull("a rejected transaction must not persist its payloads",
+                    kernel.getBlockStore().getBlockByHash(payload.getHashLow(), true));
+        }
+    }
+
+    @Test
+    public void testMissingJournalMarksCorruptedAndBlocksRestart() throws Exception {
+        XrcService.Submission submission = service.deploy(key, UInt64.ONE, 1_000_000, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray(), XAmount.ZERO);
+        connectAndApply(submission);
+        byte[] txHash = submission.getTransactionBlock().getHashLow().toArray();
+
+        engine.getContractStore().delete(XrcContractStore.journalKey(Bytes.wrap(txHash)));
+        engine.revert(submission.getTransactionBlock());
+
+        assertTrue(engine.isStateCorrupted());
+        assertNotNull(engine.getContractStore().getMeta(XrcContractStore.META_STATE_CORRUPTED));
+        try {
+            XrcEngine.create(kernel);
+            fail("a restart with a corruption marker must be refused");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("XRC"));
+        }
+
+        ImportResult result = blockchain.tryToConnect(new Block(lastMain.getXdagBlock()));
+        assertEquals(ImportResult.INVALID_BLOCK, result);
+        assertTrue(result.getErrorInfo(), result.getErrorInfo().contains("corrupted"));
+    }
+
     // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------

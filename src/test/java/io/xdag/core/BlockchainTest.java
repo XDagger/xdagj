@@ -1849,6 +1849,14 @@ public class BlockchainTest {
     }
 
     @Test
+    public void testReorgDepthLimitMatchesJournalWindow() {
+        long window = io.xdag.xrc.XrcConstants.JOURNAL_RETENTION_BLOCKS;
+        assertTrue(BlockchainImpl.isReorgWithinJournalWindow(window + 10, 10));
+        assertTrue(BlockchainImpl.isReorgWithinJournalWindow(window + 11, 11));
+        assertFalse(BlockchainImpl.isReorgWithinJournalWindow(window + 11, 10));
+    }
+
+    @Test
     public void testXdagAmount() {
         assertEquals(47201690584L, xdag2amount(10.99).toLong());
         assertEquals(4398046511104L, xdag2amount(1024).toLong());

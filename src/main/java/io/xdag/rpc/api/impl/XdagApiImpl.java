@@ -1290,6 +1290,10 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
         if (engine == null) {
             throw new IllegalStateException("XRC smart contracts are disabled on this node");
         }
+        if (engine.isStateCorrupted()) {
+            throw new IllegalStateException(
+                    "contract state is corrupted; XRC RPC is disabled until the node is resynced");
+        }
         return engine;
     }
 

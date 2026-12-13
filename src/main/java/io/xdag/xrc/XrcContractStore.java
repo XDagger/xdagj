@@ -46,6 +46,8 @@ public class XrcContractStore {
     public static final byte[] META_LAST_HEIGHT = "lastHeight".getBytes(StandardCharsets.UTF_8);
     public static final byte[] META_LAST_JOURNAL = "lastJournal".getBytes(StandardCharsets.UTF_8);
     public static final byte[] META_REVERTED_TX = "revertedTx".getBytes(StandardCharsets.UTF_8);
+    /** Written when contract state can no longer be trusted; a restart must be refused. */
+    public static final byte[] META_STATE_CORRUPTED = "stateCorrupted".getBytes(StandardCharsets.UTF_8);
 
     private final KVSource<byte[], byte[]> db;
 

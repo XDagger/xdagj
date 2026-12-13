@@ -343,6 +343,25 @@ The EVM specification is fixed to **Byzantium + Constantinople extensions** (`CR
 EIP-1283 net metering), declared as constants in `XrcEngine.EVM_VERSION`. Any change must go through a
 protocol upgrade.
 
+### 8.4 Admission and fail-stop
+
+Before a transaction can enter the chain, the node checks:
+
+1. the remark/envelope version, operation, hash commitment, chain id and payload size;
+2. `gasLimit >= intrinsicGas(envelope, chunkCount)` and `gasLimit <= 10,000,000`;
+3. envelope sender == the single INPUT address and envelope nonce == the transaction nonce;
+4. the block's own signatures cover the account input, checked before the `NO_PARENT` path so
+   unsigned junk is rejected instead of triggering a `GET_BLOCK`;
+5. sender balance >= `value + gasLimit * gasPrice`, and `gasPrice >= baseFee` at execution.
+
+Payload blocks are not written to the block store at admission; they stay in the bounded payload
+pool and are persisted only when the transaction is applied by a main block.
+
+If contract state can no longer be trusted (a missing undo journal or gas digest, an unrecoverable
+journal, or a failed rollback), the engine writes a persistent `stateCorrupted` marker, rejects
+block import, stops block production, disables the XRC RPC methods, and refuses to start again
+until the node is resynced from a clean snapshot.
+
 ## 9. Activation and compatibility
 
 - Configuration items (`xdag-*.conf`):
@@ -455,7 +474,8 @@ Read-only query: `kernel.getXrcEngine().call(from20, to20, data, gas, value, fal
    written into the main block header; cross-node consistency relies on operational comparison.
 2. **Gas-market state and reorg window**: the per-block gas usage and next base fee are mixed into
    the state digest at block finish and restored on reorg. Journals are retained for 256 main blocks
-   and receipts for 8,192; a deeper reorg requires a resync or a consistent snapshot.
+   and receipts for 8,192. A reorg deeper than the journal window is rejected before any unwind;
+   recovering from it requires a resync or a consistent snapshot.
 3. **Miner packing is not gas-aware yet**: the orphan pool orders transactions by their maximum gas
    bid, but a miner may still pack more gas than the block budget; the excess transactions fail
    deterministically without a gas charge. Miners should track `xdag_gasPrice` and the remaining block
