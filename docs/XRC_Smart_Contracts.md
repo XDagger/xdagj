@@ -249,6 +249,20 @@ contractAddress20 = keccak256(rlp([sender20, txNonce]))[12:]
 - External representation: a contract address is a 20-byte XDAG address using the same Base58Check
   encoding as ordinary addresses; RPC/CLI also accept the `0x` hexadecimal 20-byte form.
 
+### 7.1 Address scheme and ecrecover
+
+- XDAG account addresses are 20-byte `sha256hash160(compressed public key)` values, displayed in
+  Base58Check. They are not Ethereum keccak addresses.
+- Contract addresses use the Ethereum `CREATE`/`CREATE2` rules above, so the same 20-byte space
+  hosts both XDAG account addresses and keccak-derived contract addresses.
+- The `ecrecover` precompile (`0x01`) follows Ethereum: it returns
+  `keccak256(uncompressed public key)[12:]`, requires the upper 31 bytes of `v` to be zero and
+  accepts only `v = 27/28`; otherwise it returns empty data. It therefore does **not** return the
+  XDAG account address. Contracts must not use `ecrecover` to authorize XDAG accounts: the XDAG
+  block signature is the authorization layer.
+- `msg.sender`, `tx.origin` and `address` values are the 20-byte addresses carried by the
+  envelope, so they are XDAG account/contract addresses as described here.
+
 ## 8. Execution semantics
 
 1. The transaction block is referenced by a main block (directly or indirectly through a link block),

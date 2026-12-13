@@ -153,18 +153,14 @@ public class ByzantiumPrecompiledContractsTest {
         assertEquals(expected, address.toUnprefixedHexString());
     }
 
-    // The Ethereum ecrecover precompile must return keccak256(uncompressed pubkey)[12:]. The
-    // ported main source (BasePrecompiledContracts.ECRecover) instead calls
-    // AddressUtils.toBytesAddress(), i.e. sha256hash160(compressed key) - an XDAG/Base58 style
-    // address. That is a main-source bug; per the porting constraints main sources are not
-    // modified here, so the precompile half is ignored and reported instead of asserting the
-    // wrong (non-Ethereum) value.
+    // The ecrecover precompile follows Ethereum: keccak256(uncompressed pubkey)[12:], with v
+    // restricted to 27/28 and the upper 31 bytes of the v word required to be zero.
     @Test
     public void ecRecoverPrecompileTest1() throws Exception {
         Bytes data = Bytes.fromHexString("14431339128bd25f2c7f93baa611e367"
                 + "472048757f4ad67f6d71a5ca0da550f5"
                 + "00000000000000000000000000000000"
-                + "00000000000000000000000000000000"
+                + "0000000000000000000000000000001b"
                 + "51e4dbbbcebade695a3f0fdf10beb8b5"
                 + "f83fda161e1a3105a14c41168bf3dce0"
                 + "46eabf35680328e26ef4579caf8aeb2c"
@@ -217,8 +213,8 @@ public class ByzantiumPrecompiledContractsTest {
                         "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe" +
                         "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd");
 
-        // hardly imagine this value could be a real one
-        assertEquals(3_674_950_435_109_146_392L, contract.getGasForData(data3));
+        // A declared modulus length above the defensive input cap is unaffordable.
+        assertEquals(Long.MAX_VALUE, contract.getGasForData(data3));
 
         Bytes data4 = Bytes.fromHexString(
                 "0000000000000000000000000000000000000000000000000000000000000001" +

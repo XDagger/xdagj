@@ -41,8 +41,8 @@ public class PrecompiledContractCallTest extends TestTransactionBase {
     private final Bytes owner = Bytes.fromHexString("23a6049381fd2cfb0661d9de206613b83d53d7df");
     private final long gas = 10_000_000L;
 
-    // Ignored: the ported ECRecover precompile returns an XDAG sha256hash160 address instead of
-    // the Ethereum keccak address that Solidity ecrecover must produce (main-source gap).
+    // ecrecover follows Ethereum: only v = 27/28 is accepted and the result is the Ethereum
+    // keccak address.
     @Test
     public void testECRecover() {
         // contract Test {
@@ -58,7 +58,7 @@ public class PrecompiledContractCallTest extends TestTransactionBase {
 
         Bytes method = HashUtils.keccak256(Bytes.wrap("verify(bytes32,uint8,bytes32,bytes32)".getBytes(StandardCharsets.UTF_8))).slice(0, 4);
         Bytes hash = Bytes.wrap(HashUtils.keccak256(Bytes.wrap("hello".getBytes(StandardCharsets.UTF_8))));
-        Bytes v = DataWord.of(0).getData();
+        Bytes v = DataWord.of(27).getData();
         Bytes r = Bytes.fromHexString("9242685bf161793cc25603c231bc2f568eb630ea16aa137d2664ac8038825608");
         Bytes s = Bytes.fromHexString("4f8ae3bd7535248d0bd448298cc2e2071e56992d0774dc340c368ae950852ada");
         Bytes data = Bytes.concatenate(method, hash, v, r, s);

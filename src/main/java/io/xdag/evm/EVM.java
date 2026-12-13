@@ -730,12 +730,19 @@ public class EVM {
                 case EXTCODEHASH: {
                     DataWord address = program.stackPop();
 
-                    // NOTE: The EXTCODEHASH of an precompiled contract is either c5d246... or 0
+                    // EIP-1052: a non-existent or empty account (EIP-161) hashes to zero; an
+                    // account that exists but has no code hashes to keccak256("").
+                    Bytes address20 = address.getLast20Bytes();
+                    Repository repository = program.getRepository();
                     Bytes code = program.getCodeAt(address);
-                    code = (code == null) ? Bytes.EMPTY : code;
-
-                    Bytes codeHash = HashUtils.keccak256(code);
-                    program.stackPush(codeHash);
+                    boolean empty = repository.getNonce(address20) == 0
+                            && repository.getBalance(address20).signum() == 0
+                            && (code == null || code.isEmpty());
+                    if (empty) {
+                        program.stackPushZero();
+                    } else {
+                        program.stackPush(HashUtils.keccak256(code));
+                    }
                     program.step();
                 }
                 break;

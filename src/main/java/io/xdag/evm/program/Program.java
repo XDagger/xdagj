@@ -376,7 +376,10 @@ public class Program {
 
         MessageCall msg = new MessageCall(type, gas, codeAddress, value, inDataOffs, inDataSize,
                 outDataOffs, outDataSize);
-        PrecompiledContract contract = spec.getPrecompiledContracts().getContractForAddress(codeAddress);
+        // Precompile dispatch uses the 20-byte account address; the upper 12 bytes of the stack
+        // word are not part of the address and must not prevent a precompile match.
+        PrecompiledContract contract = spec.getPrecompiledContracts()
+                .getContractForAddress(DataWord.of(codeAddress.getLast20Bytes()));
 
         ProgramResult callResult = callContractImpl(msg, contract);
         setReturnDataBuffer(callResult.getReturnData().toArray());
@@ -539,8 +542,7 @@ public class Program {
         if (contract != null) {
             long requiredGas = contract.getGasForData(data);
             if (requiredGas > msg.getGas()) {
-                track.rollback();
-                stackPushZero();
+                // The failure path below rolls the frame back and pushes exactly one zero.
                 result = ProgramResult.createExceptionResult(msg.getGas(),
                         new OutOfGasException("Precompiled out-of-gas"));
             } else {

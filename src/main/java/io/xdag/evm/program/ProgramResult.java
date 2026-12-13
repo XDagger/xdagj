@@ -98,11 +98,8 @@ public class ProgramResult {
 
     public void setRevert(boolean isRevert) {
         this.isRevert = isRevert;
-
-        // if there is a REVERT, the return data should always be EMPTY
-        if (isRevert) {
-            this.returnData = Bytes.EMPTY;
-        }
+        // REVERT carries ABI-encoded error data. Keep it so callers and receipts can expose it;
+        // only exceptional halts (setException) clear the return data.
     }
 
     public boolean isRevert() {

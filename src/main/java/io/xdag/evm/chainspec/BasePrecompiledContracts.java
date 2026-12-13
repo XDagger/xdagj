@@ -150,6 +150,8 @@ public class BasePrecompiledContracts implements PrecompiledContracts {
 
     public static class ECRecover implements PrecompiledContract {
 
+        private static final int INPUT_BYTES = 128;
+
         @Override
         public long getGasForData(Bytes data) {
             return 3000;
@@ -164,38 +166,43 @@ public class BasePrecompiledContracts implements PrecompiledContracts {
             MutableBytes32 r = MutableBytes32.create();
             MutableBytes32 s = MutableBytes32.create();
 
+            // Call data is right-padded with zeros, so short input is accepted but padded.
+            byte[] padded = new byte[INPUT_BYTES];
+            if (data != null) {
+                System.arraycopy(data.toArray(), 0, padded, 0, Math.min(data.size(), INPUT_BYTES));
+            }
+            Bytes input = Bytes.wrap(padded);
+
             DataWord out = null;
-
             try {
-                h.set(0, data.slice(0, 32));
-                v.set(0, data.slice(32, 32));
-                r.set(0, data.slice(64, 32));
+                h.set(0, input.slice(0, 32));
+                v.set(0, input.slice(32, 32));
+                r.set(0, input.slice(64, 32));
+                s.set(0, input.slice(96, 32));
 
-                int sLength = data.size() < 128 ? data.size() - 96 : 32;
-                s.set(0, data.slice(96, sLength));
-
-
-                // v is the last byte of the third 32-byte word
+                // EIP-155 style v: the upper 31 bytes must be zero and v must be 27 or 28.
+                if (!validateV(v)) {
+                    return Pair.of(true, Bytes.EMPTY);
+                }
                 int recId = v.get(31) & 0xff;
-                if (recId >= 27) {
-                    recId -= 27;
+                if (recId != 27 && recId != 28) {
+                    return Pair.of(true, Bytes.EMPTY);
                 }
-                if (recId < 0 || recId > 1) {
-                    throw new IllegalArgumentException("invalid recovery id: " + v.get(31));
-                }
-                Signature sig = Signature.create(r.toUnsignedBigInteger(), s.toUnsignedBigInteger(), (byte) recId);
+                Signature sig = Signature.create(r.toUnsignedBigInteger(), s.toUnsignedBigInteger(), (byte) (recId - 27));
                 PublicKey publicKey = Signer.recoverPublicKey(Bytes32.wrap(h), sig);
-                // Ethereum ecrecover returns keccak256(uncompressed pubkey without the 0x04 prefix)[12:]
+                // Ethereum ecrecover returns keccak256(uncompressed pubkey without the 0x04 prefix)[12:].
                 Bytes address = io.xdag.utils.HashUtils.sha3omit12(publicKey.toUncompressedBytes().slice(1));
                 out = DataWord.of(address);
-
-            } catch (Throwable any) {
-                any.printStackTrace();
+            } catch (RuntimeException any) {
+                out = null;
             }
 
             return Pair.of(true, Bytes.wrap(out == null ? EMPTY_BYTE_ARRAY : out.getData().toArray()));
         }
 
+        /**
+         * Requires every byte of {@code v} except the last one to be zero.
+         */
         private static boolean validateV(Bytes v) {
             for (int i = 0; i < v.size() - 1; i++) {
                 if (v.get(i) != 0) {
@@ -223,17 +230,33 @@ public class BasePrecompiledContracts implements PrecompiledContracts {
 
         private static final int ARGS_OFFSET = 32 * 3; // addresses length part
 
+        /**
+         * Defensive bound on a declared operand length. An XRC payload is at most 26 KB, so any
+         * declared operand longer than this is either zero padding or already unaffordable at the
+         * block gas limit (base/modulus) or a deliberately oversized exponent. Treating it as an
+         * unaffordable/empty operation prevents a multi-megabyte allocation from crafted call data.
+         */
+        private static final int MAX_DECLARED_LENGTH = 64 * 1024;
+
         @Override
         public long getGasForData(Bytes data) {
-            if (data == null) {
-                data = Bytes.EMPTY;
+            byte[] input = data == null ? EMPTY_BYTE_ARRAY : data.toArray();
+
+            int baseLen = parseLen(input, 0);
+            int expLen = parseLen(input, 1);
+            int modLen = parseLen(input, 2);
+
+            // EIP-198: a zero base and a zero modulus produce an empty result at zero cost,
+            // regardless of the declared exponent length.
+            if (baseLen == 0 && modLen == 0) {
+                return 0L;
+            }
+            if (baseLen > MAX_DECLARED_LENGTH || expLen > MAX_DECLARED_LENGTH
+                    || modLen > MAX_DECLARED_LENGTH) {
+                return Long.MAX_VALUE;
             }
 
-            int baseLen = parseLen(data.toArray(), 0);
-            int expLen = parseLen(data.toArray(), 1);
-            int modLen = parseLen(data.toArray(), 2);
-
-            byte[] expHighBytes = parseBytes(data.toArray(), addSafely(ARGS_OFFSET, baseLen), Math.min(expLen, 32));
+            byte[] expHighBytes = parseBytes(input, addSafely(ARGS_OFFSET, baseLen), Math.min(expLen, 32));
 
             long multComplexity = getMultComplexity(Math.max(baseLen, modLen));
             long adjExpLen = getAdjustedExponentLength(expHighBytes, expLen);
@@ -253,13 +276,22 @@ public class BasePrecompiledContracts implements PrecompiledContracts {
                 return Pair.of(true, Bytes.EMPTY);
             }
 
-            int baseLen = parseLen(data.toArray(), 0);
-            int expLen = parseLen(data.toArray(), 1);
-            int modLen = parseLen(data.toArray(), 2);
+            byte[] input = data.toArray();
+            int baseLen = parseLen(input, 0);
+            int expLen = parseLen(input, 1);
+            int modLen = parseLen(input, 2);
 
-            BigInteger base = parseArg(data.toArray(), ARGS_OFFSET, baseLen);
-            BigInteger exp = parseArg(data.toArray(), addSafely(ARGS_OFFSET, baseLen), expLen);
-            BigInteger mod = parseArg(data.toArray(), addSafely(addSafely(ARGS_OFFSET, baseLen), expLen), modLen);
+            if (baseLen == 0 && modLen == 0) {
+                return Pair.of(true, Bytes.EMPTY);
+            }
+            if (baseLen > MAX_DECLARED_LENGTH || expLen > MAX_DECLARED_LENGTH
+                    || modLen > MAX_DECLARED_LENGTH) {
+                return Pair.of(true, Bytes.EMPTY);
+            }
+
+            BigInteger base = parseArg(input, ARGS_OFFSET, baseLen);
+            BigInteger exp = parseArg(input, addSafely(ARGS_OFFSET, baseLen), expLen);
+            BigInteger mod = parseArg(input, addSafely(addSafely(ARGS_OFFSET, baseLen), expLen), modLen);
 
             // check if modulus is zero
             if (isZero(mod))
@@ -302,7 +334,7 @@ public class BasePrecompiledContracts implements PrecompiledContracts {
             if (expLen <= 32) {
                 return highestBit;
             } else {
-                return 8 * (expLen - 32) + highestBit;
+                return 8L * (expLen - 32L) + highestBit;
             }
         }
 

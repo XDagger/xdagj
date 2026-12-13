@@ -226,6 +226,18 @@ contractAddress20 = keccak256(rlp([sender20, txNonce]))[12:]
 - 对外展示：合约地址是 20 字节 XDAG 地址，使用与普通地址相同的 Base58Check 编码；
   RPC/CLI 同时接受 `0x` 十六进制 20 字节形式。
 
+### 7.1 地址方案与 ecrecover
+
+- XDAG 账户地址是 20 字节的 `sha256hash160(压缩公钥)`，对外以 Base58Check 展示，并非以太坊的
+  keccak 地址。
+- 合约地址采用上一节所列的以太坊 `CREATE`/`CREATE2` 规则，因此同一个 20 字节空间同时容纳
+  XDAG 账户地址和 keccak 推导出的合约地址。
+- `ecrecover` 预编译合约（`0x01`）遵循以太坊语义：返回
+  `keccak256(未压缩公钥)[12:]`，要求 `v` 的高 31 字节为零且仅接受 `v = 27/28`，否则返回空数据。
+  因此它**不会**返回 XDAG 账户地址。合约不得用 `ecrecover` 来授权 XDAG 账户，授权层是 XDAG
+  区块签名。
+- `msg.sender`、`tx.origin` 以及 `address` 值都是信封携带的 20 字节地址，即上述 XDAG 账户/合约地址。
+
 ## 8. 执行语义
 
 1. 交易区块被主块（直接或经 link 块间接）引用，`BlockchainImpl.applyBlock` 完成：
