@@ -346,11 +346,16 @@ public class OrphanBlockStoreImpl implements OrphanBlockStore {
 
     public List<OrphanMeta> selectBlocks(long totalRequired, long cutoffTime, boolean isMain) {
         List<OrphanMeta> result = new ArrayList<>();
+        // A main block can carry at most PROTOCOL_BLOCK_GAS_LIMIT gas worth of XRC transactions.
+        // Transactions that do not fit stay queued for the next block instead of being dropped.
+        long[] remainingGas = {io.xdag.xrc.XrcConstants.BLOCK_GAS_LIMIT};
 
         if (!mainRef.isEmpty() && (isMain || mainRef.size() >= 9)) {
             Iterator<OrphanMeta> it = mainRef.iterator();
             while (it.hasNext() && result.size() < totalRequired) {
-                result.add(it.next());
+                OrphanMeta meta = it.next();
+                result.add(meta);
+                consumeGas(meta, remainingGas);
                 if (!isMain) it.remove();
             }
         }
@@ -363,7 +368,13 @@ public class OrphanBlockStoreImpl implements OrphanBlockStore {
             while (!candidateQueue.isEmpty() && result.size() < totalRequired && remain < 6) {
                 CandidateEntry chosen = candidateQueue.poll();
                 if (chosen == null) continue;
+                if (!fitsGas(chosen.meta, remainingGas)) {
+                    // Do not poll the account queue: the transaction remains eligible for the
+                    // next block once the gas budget is free again.
+                    continue;
+                }
                 result.add(chosen.meta);
+                consumeGas(chosen.meta, remainingGas);
                 remain++;
                 orphanInsertTimeMap.remove(Bytes.wrap(getKeyFromMeta(chosen.meta)));
                 Queue<OrphanMeta> vipQueue = vipTxMap.get(chosen.accountKey);
@@ -406,7 +417,12 @@ public class OrphanBlockStoreImpl implements OrphanBlockStore {
             while(!candidateQueue.isEmpty() && result.size() < totalRequired){
                 CandidateEntry chosen = candidateQueue.poll();
                 if (chosen == null) continue;
+                if (!fitsGas(chosen.meta, remainingGas)) {
+                    // The transaction stays at the head of its account queue for the next block.
+                    continue;
+                }
                 result.add(chosen.meta);
+                consumeGas(chosen.meta, remainingGas);
                 orphanInsertTimeMap.remove(Bytes.wrap(getKeyFromMeta(chosen.meta)));
                 if (chosen.type == CandidateEntry.EntryType.MTX) {
                     mtxQueue.poll();
@@ -432,6 +448,47 @@ public class OrphanBlockStoreImpl implements OrphanBlockStore {
         }
 
         return result;
+    }
+
+    /**
+     * Whether the orphan fits into the remaining block gas budget. Non-XRC blocks always fit.
+     */
+    private boolean fitsGas(OrphanMeta meta, long[] remainingGas) {
+        long gas = xrcGasLimit(meta);
+        return gas <= 0 || gas <= remainingGas[0];
+    }
+
+    private void consumeGas(OrphanMeta meta, long[] remainingGas) {
+        long gas = xrcGasLimit(meta);
+        if (gas > 0) {
+            remainingGas[0] = Math.max(0L, remainingGas[0] - gas);
+        }
+    }
+
+    /**
+     * Gas limit of an XRC transaction orphan, or zero when the orphan is not an XRC transaction or
+     * the contract engine is not available (light nodes, disabled contracts).
+     */
+    private long xrcGasLimit(OrphanMeta meta) {
+        try {
+            if (meta == null || !meta.isTx || kernel == null) {
+                return 0L;
+            }
+            io.xdag.xrc.XrcEngine engine = kernel.getXrcEngine();
+            Blockchain blockchain = kernel.getBlockchain();
+            if (engine == null || blockchain == null || !engine.isEnabled()) {
+                return 0L;
+            }
+            Block block = blockchain.getBlockByHash(meta.hashlow, false);
+            if (block == null || !engine.isXrcTransaction(block)) {
+                return 0L;
+            }
+            return engine.gasLimitOf(block);
+        } catch (Throwable t) {
+            log.debug("Cannot determine the gas limit of orphan {}", meta == null ? null : meta.hashlow,
+                    t);
+            return 0L;
+        }
     }
 
     private byte[] getKeyFromMeta(OrphanMeta meta) {

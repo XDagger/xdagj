@@ -44,6 +44,8 @@ public final class XrcJournal {
     public static final byte VERSION = 1;
     public static final byte ENTRY_STATE = 0;
     public static final byte ENTRY_BALANCE = 1;
+    /** The ADDRESS.AMOUNT_SUM aggregate, journaled separately from per-address balances. */
+    public static final byte ENTRY_AMOUNT_SUM = 2;
 
     private final byte[] txHash;
     private final byte[] blockHash;
@@ -150,6 +152,10 @@ public final class XrcJournal {
 
         public static Entry balance(byte[] address20, byte[] oldValue) {
             return new Entry(ENTRY_BALANCE, address20, oldValue != null, oldValue);
+        }
+
+        public static Entry amountSum(byte[] oldValue) {
+            return new Entry(ENTRY_AMOUNT_SUM, new byte[0], oldValue != null, oldValue);
         }
     }
 }

@@ -49,6 +49,8 @@ import org.jline.reader.impl.DefaultParser;
 import org.jline.terminal.Terminal;
 
 import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +64,8 @@ import static io.xdag.utils.BasicUtils.pubAddress2Hash;
 public class Shell extends JlineCommandRegistry implements CommandRegistry, Telnet.ShellProvider {
 
     public static final int DEFAULT_LIST_NUM = 20;
+
+    private static final int ADMIN_PASSWORD_ATTEMPTS = 3;
     public static final String prompt = "xdag> ";
     public Map<String, CommandMethods> commandExecute = new HashMap<>();
     @Setter
@@ -130,6 +134,9 @@ public class Shell extends JlineCommandRegistry implements CommandRegistry, Teln
                 }
                 case "deploy" -> {
                     requireArg(argv, 2, "xrc deploy <initCodeHex> [gas] [gasPrice] [value]");
+                    if (!authenticateWallet()) {
+                        return;
+                    }
                     long gas = argv.size() > 2 ? Long.parseLong(argv.get(2)) : 1_000_000L;
                     long gasPrice = argv.size() > 3 ? Long.parseLong(argv.get(3)) : 0L;
                     long value = argv.size() > 4 ? Long.parseLong(argv.get(4)) : 0L;
@@ -137,6 +144,9 @@ public class Shell extends JlineCommandRegistry implements CommandRegistry, Teln
                 }
                 case "call" -> {
                     requireArg(argv, 3, "xrc call <address> <dataHex> [gas] [gasPrice] [value]");
+                    if (!authenticateWallet()) {
+                        return;
+                    }
                     long gas = argv.size() > 3 ? Long.parseLong(argv.get(3)) : 500_000L;
                     long gasPrice = argv.size() > 4 ? Long.parseLong(argv.get(4)) : 0L;
                     long value = argv.size() > 5 ? Long.parseLong(argv.get(5)) : 0L;
@@ -467,9 +477,7 @@ public class Shell extends JlineCommandRegistry implements CommandRegistry, Teln
                 return;
             }
 
-            Wallet wallet = new Wallet(kernel.getConfig());
-            if (!wallet.unlock(readPassword())) {
-                println("The password is incorrect");
+            if (!authenticateWallet()) {
                 return;
             }
             double fee = 0.0;
@@ -521,9 +529,7 @@ public class Shell extends JlineCommandRegistry implements CommandRegistry, Teln
                 return;
             }
 
-            Wallet wallet = new Wallet(kernel.getConfig());
-            if (!wallet.unlock(readPassword())) {
-                println("The password is incorrect");
+            if (!authenticateWallet()) {
                 return;
             }
             println(commands.xfer(amount, hash, remark, fee));
@@ -620,8 +626,8 @@ public class Shell extends JlineCommandRegistry implements CommandRegistry, Teln
             if (opt.isSet("help")) {
                 throw new Options.HelpException(opt.usage());
             }
-            // before terminate must verify admin password(config at AdminSpec)
-            if (!readPassword("Enter Admin password> ", true)) {
+            // before terminate must verify the admin password (config at AdminSpec)
+            if (!authenticateAdmin()) {
                 return;
             }
             commands.stop();
@@ -631,27 +637,69 @@ public class Shell extends JlineCommandRegistry implements CommandRegistry, Teln
         }
     }
 
-    private boolean readPassword(String prompt, boolean isTelnet) {
-        Character mask = '*';
-        String line;
-        do {
-            line = reader.readLine(prompt, mask);
-        } while (StringUtils.isEmpty(line));
-
-        if (isTelnet) {
-            return line.equals(kernel.getConfig().getAdminSpec().getAdminTelnetPassword());
+    /**
+     * Authenticates the local operator for administrative commands. The configured admin password
+     * is always required: an empty configuration disables admin access instead of accepting any
+     * input, and the prompt never echoes the typed password.
+     */
+    private boolean authenticateAdmin() {
+        String configured = kernel.getConfig().getAdminSpec().getAdminTelnetPassword();
+        if (StringUtils.isEmpty(configured)) {
+            println("Admin access is disabled: set admin.telnet.password in the node configuration");
+            return false;
         }
-
-        return true;
+        for (int attempt = 1; attempt <= ADMIN_PASSWORD_ATTEMPTS; attempt++) {
+            String line = readMasked("Enter Admin password> ");
+            if (line == null) {
+                println("No interactive terminal available for password input");
+                return false;
+            }
+            if (MessageDigest.isEqual(configured.getBytes(StandardCharsets.UTF_8),
+                    line.getBytes(StandardCharsets.UTF_8))) {
+                return true;
+            }
+            println("The password is incorrect");
+        }
+        log.warn("Admin authentication failed {} times from the local terminal",
+                ADMIN_PASSWORD_ATTEMPTS);
+        return false;
     }
 
-    private String readPassword() {
-        Character mask = '*';
-        String line;
-        do {
-            line = reader.readLine(WalletUtils.WALLET_PASSWORD_PROMPT, mask);
-        } while (StringUtils.isEmpty(line));
-        return line;
+    /**
+     * Ensures the kernel wallet is unlocked before a signing command runs. Re-authentication is
+     * required for every contract deployment or call rather than trusting a wallet that a previous
+     * command happened to leave unlocked.
+     */
+    private boolean authenticateWallet() {
+        Wallet wallet = kernel.getWallet();
+        if (wallet == null) {
+            println("The node wallet is not available");
+            return false;
+        }
+        for (int attempt = 1; attempt <= ADMIN_PASSWORD_ATTEMPTS; attempt++) {
+            String password = readMasked(WalletUtils.WALLET_PASSWORD_PROMPT);
+            if (password == null) {
+                println("No interactive terminal available for password input");
+                return false;
+            }
+            if (wallet.unlock(password)) {
+                return true;
+            }
+            println("The password is incorrect");
+        }
+        return false;
+    }
+
+    /**
+     * Reads a password from the terminal with echo disabled. There is deliberately no fallback to a
+     * plain unbuffered read: a password typed into an echo-enabled stream would be written to the
+     * terminal, the scrollback buffer and any session recording.
+     */
+    private String readMasked(String prompt) {
+        if (reader == null) {
+            return null;
+        }
+        return reader.readLine(prompt, '*');
     }
 
     @Override
@@ -673,7 +721,7 @@ public class Shell extends JlineCommandRegistry implements CommandRegistry, Teln
 
         this.setReader(reader);
 
-        if (!readPassword("Enter Admin password>", true)) {
+        if (!authenticateAdmin()) {
             return;
         }
 

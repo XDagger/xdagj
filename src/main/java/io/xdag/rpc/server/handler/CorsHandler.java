@@ -34,6 +34,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 @Slf4j
+@io.netty.channel.ChannelHandler.Sharable
 public class CorsHandler extends ChannelInboundHandlerAdapter {
     public static final AttributeKey<String> CORS_ORIGIN = AttributeKey.valueOf("CorsOrigin");
     private final Set<String> allowedOrigins;
@@ -41,10 +42,14 @@ public class CorsHandler extends ChannelInboundHandlerAdapter {
     private static final String ALLOWED_METHODS = "GET, POST, OPTIONS";
 
     public CorsHandler(String corsDomainsString) {
-        if (corsDomainsString != null && !corsDomainsString.isEmpty()) {
-            allowedOrigins = new HashSet<>(Arrays.asList(corsDomainsString.split(",")));
-        } else {
-            allowedOrigins = new HashSet<>();
+        allowedOrigins = new HashSet<>();
+        if (corsDomainsString != null) {
+            for (String origin : Arrays.asList(corsDomainsString.split(","))) {
+                String trimmed = origin.trim();
+                if (!trimmed.isEmpty()) {
+                    allowedOrigins.add(trimmed);
+                }
+            }
         }
     }
 
@@ -104,8 +109,13 @@ public class CorsHandler extends ChannelInboundHandlerAdapter {
         ctx.writeAndFlush(response);
     }
 
+    /**
+     * Only explicitly configured origins may make cross-origin calls. An empty allow-list means
+     * "no cross-origin browser access", which is the default: wallets and explorers that need
+     * browser access must list their origins in {@code rpc.http.corsOrigins}.
+     */
     private boolean isOriginAllowed(String origin) {
-        return allowedOrigins.isEmpty() || allowedOrigins.contains("*") || allowedOrigins.contains(origin);
+        return origin != null && (allowedOrigins.contains("*") || allowedOrigins.contains(origin));
     }
 
     private void setCorsHeaders(ChannelHandlerContext ctx, String origin) {

@@ -1317,6 +1317,16 @@ public class BlockchainImpl implements Blockchain {
                 log.debug("XRC tx {} executed: success={}, gasUsed={}, contract={}",
                         block.getHashLow().toHexString(), xrcResult.isSuccess(), xrcResult.getGasUsed(),
                         xrcResult.getContractAddress().toHexString());
+                // The miner tip is part of the block's economic reward and must be visible to
+                // pools and explorers through Block.getFee(). The burned base fee is not a fee
+                // earned by anyone, so only the tip is added.
+                if (xrcResult.getReceipt() != null) {
+                    long tip = Math.max(0L, xrcResult.getReceipt().getMinerFee());
+                    if (tip > 0) {
+                        XAmount tipAmount = XAmount.ofXAmount(tip);
+                        blockGas = blockGas.add(tipAmount);
+                    }
+                }
             }
         }
 
@@ -2325,7 +2335,24 @@ public class BlockchainImpl implements Blockchain {
             long nanoDiffAmount = diff.toXAmount().toLong();
             res = res.plus(long2UnsignedLong(fork_height - 1).times(long2UnsignedLong(nanoDiffAmount)));
         }
-        return XAmount.ofXAmount(res.longValue());
+        XAmount issued = XAmount.ofXAmount(res.longValue());
+        XAmount burned = getBurnedSupply();
+        return issued.compareTo(burned) <= 0 ? XAmount.ZERO : issued.subtract(burned);
+    }
+
+    /**
+     * Gas base fees burned by the contract engine, expressed in nano XDAG for supply reporting.
+     */
+    @Override
+    public XAmount getBurnedSupply() {
+        if (xrcEngine == null) {
+            return XAmount.ZERO;
+        }
+        long burned = xrcEngine.getBurnedSupplyNative();
+        if (burned <= 0) {
+            return XAmount.ZERO;
+        }
+        return XAmount.ofXAmount(burned);
     }
 
     @Override

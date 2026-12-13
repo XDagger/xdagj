@@ -60,6 +60,11 @@ public class TelnetServer extends AbstractXdagLifecycle {
      */
     @Override
     protected void doStart() {
+        String password = kernel.getConfig().getAdminSpec().getAdminTelnetPassword();
+        if (password == null || password.isEmpty()) {
+            log.warn("Admin telnet server is disabled: admin.telnet.password is not configured");
+            return;
+        }
         try {
             terminal = TerminalBuilder.builder().build();
             xShell = new Shell();

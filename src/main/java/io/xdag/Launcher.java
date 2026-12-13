@@ -125,7 +125,10 @@ public class Launcher {
         CommandLine cmd = parser.parse(getOptions(), args);
 
         if (cmd.hasOption(XdagOption.PASSWORD.toString())) {
-            setPassword(cmd.getOptionValue(XdagOption.PASSWORD.toString()));
+            // Command line arguments are visible in the process table and in shell history.
+            throw new ParseException("--password is not supported: process arguments are visible "
+                    + "to other users. Use the " + ENV_XDAGJ_WALLET_PASSWORD
+                    + " environment variable or the interactive prompt instead.");
         } else if (System.getenv(ENV_XDAGJ_WALLET_PASSWORD) != null) {
             setPassword(System.getenv(ENV_XDAGJ_WALLET_PASSWORD));
         }

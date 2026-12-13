@@ -379,15 +379,35 @@ xrc.archive = false              # 保留全部历史（归档/浏览器节点�
 | `xdag_xrcStatus` | – | 激活高度、chainId、EVM 版本、base fee、主块 gas 上限/目标、上一主块 gas 用量、payload 上限、状态摘要 |
 | `xdag_gasPrice` | – | 当前 base fee、建议 gasPrice、主块 gas 上限/目标、上一主块 gas 用量 |
 | `xdag_getContractCode` | `address` | 已部署字节码（hex） |
-| `xdag_getContractStorage` | `address`, `slot` | storage 槽值（32 字节 hex） |
-| `xdag_getContractAccount` | `address` | nonce、codeSize、exists、原生单位余额 |
-| `xdag_callContract` | `from`, `to`, `data`, `gas`, `value` | 只读调用（类似 `eth_call`），不落盘 |
+| `xdag_getContractStorage` | `address`, `slot`, `[blockTag]` | storage 槽值（32 字节 hex） |
+| `xdag_getContractAccount` | `address`, `[blockTag]` | nonce、codeSize、exists、原生单位余额 |
+| `xdag_callContract` | `from`, `to`, `data`, `gas`, `value`, `[blockTag]` | 只读调用（类似 `eth_call`），不落盘 |
 | `xdag_getXrcReceipt` | `txHash` | receipt：success、gasUsed、gasPrice、feePaid、feeBurned、minerFee、returnData、logs、error |
 | `xdag_estimateContractGas` | `from`, `to`, `data`, `value` | gas 估算（含 12.5% + 5000 余量） |
-| `xdag_personal_deployContract` | `initCodeHex`, `gas`, `gasPrice`, `value`, `passphrase` | 用节点默认钱包部署（返回 `[txAddress, contractAddress, txHashHex]`） |
-| `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `gasPrice`, `value`, `passphrase` | 用节点默认钱包调用（返回 `[txAddress, contractAddress, txHashHex]`） |
+| `xdag_personal_deployContract` | `initCodeHex`, `gas`, `gasPrice`, `value` | 用节点默认钱包部署（返回 `[txAddress, contractAddress, txHashHex]`） |
+| `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `gasPrice`, `value` | 用节点默认钱包调用（返回 `[txAddress, contractAddress, txHashHex]`） |
 
 `address` 支持 Base58Check 或 `0x` + 40 hex；`txHash` 支持 `0x` + 64 hex 或 32 字节 Base58。
+`blockTag` 接受 `latest`、`pending`、`safe`、`finalized` 或当前主链高度。XDAGJ 只保留一份已提交状态，
+历史高度会返回明确错误而不是主链状态。
+
+### 10.1 运维安全
+
+RPC 服务默认只绑定回环地址；绑定非回环地址时必须同时启用 TLS 并配置 bearer token。每个来源地址都有速率限制，
+钱包签名方法（`xdag_personal_*`）使用更严格的配额（`rpc.rateLimit.personalPerSecond`，默认 5 次/秒，突发 10 次），
+连续认证失败会锁定来源地址。CORS 默认关闭，只有 `rpc.http.corsOrigins` 中列出的源才能从浏览器访问。
+JSON-RPC 不再接受钱包口令：请在本地解锁节点钱包（或使用 `XDAGJ_WALLET_PASSWORD`），由 bearer token 授权调用。
+内部错误只返回通用的 `Internal error`。
+
+### 10.2 费用核算与矿工打包
+
+`xdag_getXrcReceipt` 将 `feeBurned`（base fee，销毁）与 `minerFee`（支付给 coinbase 的小费）分开。
+销毁金额会从 `ADDRESS.AMOUNT_SUM` 中扣除，因此 `xdag_getTotalBalance` 反映真实余额总和，
+`xdag_getStatus.burnedSupply` 与 `getSupply` 报告扣除销毁后的供应量。存储押金的收取与退还会在
+押金池与地址余额之间移动原生单位，并与销毁一起写入 journal，重组时可完整恢复所有计数。
+
+矿工按有效小费 `(gasPrice - baseFee) * gasLimit` 排序待处理合约交易，并持续打包，
+直到 gas 上限之和达到 30,000,000。装不下的交易保留到下一主块，而不会被丢弃或触发主块 gas 超限失败。
 
 示例：
 
@@ -415,7 +435,8 @@ xdag> xrc receipt <txHash>
 
 `deploy` / `call` 使用节点钱包默认私钥签名，自动计算下一 nonce，提交 payload 链（尾→头）后提交交易区块，
 并广播给对等节点。`gasPrice` 是原生单位/gas 的出价；省略时使用 `xdag_gasPrice.suggestedGasPrice`。
-返回交易哈希、预测的合约地址以及该交易的最大 gas 成本。
+返回交易哈希、预测的合约地址以及该交易的最大 gas 成本。两条命令在签名前都会重新认证节点钱包：
+以关闭回显的方式提示输入钱包口令（不会退化为明文回显读取），钱包未解锁时命令直接拒绝执行。
 
 ## 12. Java 集成 API
 

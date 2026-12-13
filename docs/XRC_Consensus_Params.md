@@ -61,6 +61,14 @@ Retention of receipts (8,192 blocks), journals (256 blocks), gas-market records 
 and state digests (1,024 blocks) is a local storage policy, not a consensus rule; archive mode
 (`xrc.archive = true`) disables all pruning.
 
+Fee accounting is closed: the burned base fee is removed from `ADDRESS.AMOUNT_SUM`, the cumulative
+burn is stored in the contract state (and restored by the undo journal), and `getSupply` reports
+issuance net of that burn. Storage deposits move native units between the payer and the protocol
+deposit pool; the aggregate is journaled together with the burn. Miners order pending contract
+transactions by the effective tip `(gasPrice - baseFee) * gasLimit` and stop packing when the sum of
+the packed gas limits would exceed the 30,000,000 block gas limit; the remaining transactions stay
+queued for the next block.
+
 ## Enforcement
 
 `AbstractConfig` validates the loaded configuration at node startup through

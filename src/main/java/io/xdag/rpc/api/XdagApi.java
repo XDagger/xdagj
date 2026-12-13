@@ -242,15 +242,44 @@ public interface XdagApi extends XdagLifecycle {
     String xdag_getContractStorage(String address, String key) throws AddressFormatException;
 
     /**
+     * Returns a storage slot at the requested block tag. Tags that resolve to the current head
+     * ({@code latest}, {@code pending}, {@code safe}, {@code finalized} or the head height) read
+     * the committed state. Historical heights are rejected because XDAGJ keeps a single latest
+     * state; they are never silently served from the head.
+     */
+    default String xdag_getContractStorage(String address, String key, String blockTag)
+            throws AddressFormatException {
+        return xdag_getContractStorage(address, key);
+    }
+
+    /**
      * Returns the contract account record (nonce, code size, existence) and its ledger balance in
      * native units.
      */
     java.util.Map<String, Object> xdag_getContractAccount(String address) throws AddressFormatException;
 
     /**
+     * Returns the contract account at the requested block tag. See
+     * {@link #xdag_getContractStorage(String, String, String)} for the tag semantics.
+     */
+    default java.util.Map<String, Object> xdag_getContractAccount(String address, String blockTag)
+            throws AddressFormatException {
+        return xdag_getContractAccount(address);
+    }
+
+    /**
      * Executes a read-only contract call (equivalent to {@code eth_call}) without touching state.
      */
     java.util.Map<String, Object> xdag_callContract(String from, String to, String data, String gas, String value);
+
+    /**
+     * Executes a read-only contract call at the requested block tag. See
+     * {@link #xdag_getContractStorage(String, String, String)} for the tag semantics.
+     */
+    default java.util.Map<String, Object> xdag_callContract(String from, String to, String data,
+                                                            String gas, String value, String blockTag) {
+        return xdag_callContract(from, to, data, gas, value);
+    }
 
     /**
      * Returns the persisted XRC receipt of a contract transaction.
@@ -263,13 +292,20 @@ public interface XdagApi extends XdagLifecycle {
     String xdag_estimateContractGas(String from, String to, String data, String value);
 
     /**
-     * Deploys a contract using the node wallet default key. The passphrase unlocks the wallet.
+     * Deploys a contract using the node wallet default key.
+     *
+     * <p>The wallet must already be unlocked by the operator (CLI) or by the launcher. The
+     * passphrase parameter is ignored and is kept only for binary compatibility: passphrases must
+     * never travel over the RPC transport.</p>
      */
     ProcessResponse xdag_personal_deployContract(String initCodeHex, String gas, String gasPrice,
                                                  String value, String passphrase);
 
     /**
-     * Calls a contract using the node wallet default key. The passphrase unlocks the wallet.
+     * Calls a contract using the node wallet default key.
+     *
+     * <p>The wallet must already be unlocked by the operator. The passphrase parameter is ignored
+     * and is kept only for binary compatibility.</p>
      */
     ProcessResponse xdag_personal_callContract(String address, String dataHex, String gas, String gasPrice,
                                                String value, String passphrase);

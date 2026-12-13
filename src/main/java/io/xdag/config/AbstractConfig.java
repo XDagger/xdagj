@@ -129,7 +129,12 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
     protected String rpcHttpHost = "127.0.0.1";
     protected int rpcHttpPort = 10001;
     protected boolean rpcEnableHttps = false;
-    protected String rpcHttpCorsOrigins = "*";
+    protected String rpcHttpCorsOrigins = "";
+    protected String rpcAuthToken = "";
+    protected int rpcRateLimitPerSecond = 50;
+    protected int rpcRateLimitBurst = 100;
+    protected int rpcPersonalRateLimitPerSecond = 5;
+    protected int rpcPersonalRateLimitBurst = 10;
     protected String  rpcHttpsCertFile;
     protected String rpcHttpsKeyFile;
     protected int rpcHttpMaxContentLength = 1024 * 1024; // 1MB
@@ -262,7 +267,10 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
 
         adminTelnetIp = config.hasPath("admin.telnet.ip") ? config.getString("admin.telnet.ip") : "127.0.0.1";
         adminTelnetPort = config.hasPath("admin.telnet.port") ? config.getInt("admin.telnet.port") : 6001;
-        adminTelnetPassword = config.getString("admin.telnet.password");
+        // No default admin password: an unset value disables administrative commands instead of
+        // silently accepting a well-known default.
+        adminTelnetPassword = config.hasPath("admin.telnet.password")
+                ? config.getString("admin.telnet.password") : "";
 
         poolWhiteIPList = config.hasPath("pool.whiteIPs") ? config.getStringList("pool.whiteIPs") : Collections.singletonList("127.0.0.1");
         log.info("Pool whitelist {}. Any IP allowed? {}", poolWhiteIPList, poolWhiteIPList.contains("0.0.0.0"));
@@ -290,6 +298,25 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
         if (rpcHttpEnabled) {
             rpcHttpHost = config.hasPath("rpc.http.host") ? config.getString("rpc.http.host") : "127.0.0.1";
             rpcHttpPort = config.hasPath("rpc.http.port") ? config.getInt("rpc.http.port") : 10001;
+            rpcEnableHttps = config.hasPath("rpc.enableHttps") && config.getBoolean("rpc.enableHttps");
+            rpcHttpsCertFile = config.hasPath("rpc.https.certFile") ? config.getString("rpc.https.certFile") : null;
+            rpcHttpsKeyFile = config.hasPath("rpc.https.keyFile") ? config.getString("rpc.https.keyFile") : null;
+            rpcHttpCorsOrigins = config.hasPath("rpc.http.corsOrigins") ? config.getString("rpc.http.corsOrigins") : "";
+            rpcAuthToken = config.hasPath("rpc.auth.token") ? config.getString("rpc.auth.token") : "";
+            rpcRateLimitPerSecond = config.hasPath("rpc.rateLimit.perSecond")
+                    ? config.getInt("rpc.rateLimit.perSecond") : 50;
+            rpcRateLimitBurst = config.hasPath("rpc.rateLimit.burst")
+                    ? config.getInt("rpc.rateLimit.burst") : 100;
+            rpcPersonalRateLimitPerSecond = config.hasPath("rpc.rateLimit.personalPerSecond")
+                    ? config.getInt("rpc.rateLimit.personalPerSecond") : 5;
+            rpcPersonalRateLimitBurst = config.hasPath("rpc.rateLimit.personalBurst")
+                    ? config.getInt("rpc.rateLimit.personalBurst") : 10;
+            rpcHttpMaxContentLength = config.hasPath("rpc.http.maxContentLength")
+                    ? config.getInt("rpc.http.maxContentLength") : rpcHttpMaxContentLength;
+            rpcHttpBossThreads = config.hasPath("rpc.http.bossThreads")
+                    ? config.getInt("rpc.http.bossThreads") : rpcHttpBossThreads;
+            rpcHttpWorkerThreads = config.hasPath("rpc.http.workerThreads")
+                    ? config.getInt("rpc.http.workerThreads") : rpcHttpWorkerThreads;
         }
         flag = config.hasPath("randomx.flags.fullmem") && config.getBoolean("randomx.flags.fullmem");
 
@@ -407,6 +434,21 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
 
     @Override
     public String getRpcHttpsKeyFile() {return rpcHttpsKeyFile;}
+
+    @Override
+    public String getRpcAuthToken() {return rpcAuthToken;}
+
+    @Override
+    public int getRpcRateLimitPerSecond() {return rpcRateLimitPerSecond;}
+
+    @Override
+    public int getRpcRateLimitBurst() {return rpcRateLimitBurst;}
+
+    @Override
+    public int getRpcPersonalRateLimitPerSecond() {return rpcPersonalRateLimitPerSecond;}
+
+    @Override
+    public int getRpcPersonalRateLimitBurst() {return rpcPersonalRateLimitBurst;}
 
     @Override
     public boolean isSnapshotEnabled() {

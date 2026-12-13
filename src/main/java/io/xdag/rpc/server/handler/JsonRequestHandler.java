@@ -160,31 +160,25 @@ public class JsonRequestHandler implements JsonRpcRequestHandler {
                     yield xdagApi.xdag_sendRawTransaction(params[0].toString());
                 }
                 case "xdag_personal_sendTransaction" -> {
-                    validateParams(params, "Missing transaction arguments or passphrase");
-                    if (params.length < 2) {
-                        throw JsonRpcException.invalidParams("Missing transaction arguments or passphrase");
-                    }
+                    validateParams(params, "Missing transaction request parameter");
+                    rejectPassphrase(params, 1);
                     TransactionRequest txRequest = MAPPER.convertValue(params[0], TransactionRequest.class);
-                    validateTransactionRequest(txRequest, false,false);
-                    yield xdagApi.xdag_personal_sendTransaction(txRequest, params[1].toString());
+                    validateTransactionRequest(txRequest, false, false);
+                    yield xdagApi.xdag_personal_sendTransaction(txRequest, "");
                 }
                 case "xdag_personal_sendSafeTransaction" -> {
-                    validateParams(params, "Missing transaction arguments or passphrase");
-                    if (params.length < 2) {
-                        throw JsonRpcException.invalidParams("Missing transaction arguments or passphrase");
-                    }
+                    validateParams(params, "Missing transaction request parameter");
+                    rejectPassphrase(params, 1);
                     TransactionRequest txRequest = MAPPER.convertValue(params[0], TransactionRequest.class);
-                    validateTransactionRequest(txRequest, true,false);
-                    yield xdagApi.xdag_personal_sendSafeTransaction(txRequest, params[1].toString());
+                    validateTransactionRequest(txRequest, true, false);
+                    yield xdagApi.xdag_personal_sendSafeTransaction(txRequest, "");
                 }
                 case "xdag_personal_sendSafeTransactionWithVariableFee" -> {
-                    validateParams(params, "Missing transaction arguments or passphrase");
-                    if (params.length < 2) {
-                        throw JsonRpcException.invalidParams("Missing transaction arguments or passphrase");
-                    }
+                    validateParams(params, "Missing transaction request parameter");
+                    rejectPassphrase(params, 1);
                     TransactionRequest txRequest = MAPPER.convertValue(params[0], TransactionRequest.class);
-                    validateTransactionRequest(txRequest, true,true);
-                    yield xdagApi.xdag_personal_sendSafeTransactionWithVariableFee(txRequest, params[1].toString());
+                    validateTransactionRequest(txRequest, true, true);
+                    yield xdagApi.xdag_personal_sendSafeTransactionWithVariableFee(txRequest, "");
                 }
                 case "xdag_syncing" -> xdagApi.xdag_syncing();
                 case "xdag_protocolVersion" -> xdagApi.xdag_protocolVersion();
@@ -193,14 +187,14 @@ public class JsonRequestHandler implements JsonRpcRequestHandler {
                     yield xdagApi.xdag_getBlocksByNumber(params[0].toString());
                 }
                 case "xdag_getTransactionByHash" -> {
-                    validateParams(params, "Missing transaction arguments or passphrase");
+                    validateParams(params, "Missing transaction hash parameter");
                     if (params.length < 2) {
-                        throw JsonRpcException.invalidParams("Missing transaction arguments or passphrase");
+                        throw JsonRpcException.invalidParams("Missing page parameter");
                     }
                     yield xdagApi.xdag_getTransactionByHash(params[0].toString(), Integer.parseInt(params[1].toString()));
                 }
                 case "xdag_getBalanceByNumber" -> {
-                    validateParams(params, "Missing transaction arguments or passphrase");
+                    validateParams(params, "Missing block number parameter");
                     yield xdagApi.xdag_getBalanceByNumber(params[0].toString());
                 }
                 case "xdag_poolConfig" -> xdagApi.xdag_poolConfig();
@@ -214,11 +208,12 @@ public class JsonRequestHandler implements JsonRpcRequestHandler {
                     if (params.length < 2 || params[1] == null) {
                         throw JsonRpcException.invalidParams("Missing storage slot parameter");
                     }
-                    yield xdagApi.xdag_getContractStorage(params[0].toString(), params[1].toString());
+                    yield xdagApi.xdag_getContractStorage(params[0].toString(), params[1].toString(),
+                            optionalString(params, 2));
                 }
                 case "xdag_getContractAccount" -> {
                     validateParams(params, "Missing contract address parameter");
-                    yield xdagApi.xdag_getContractAccount(params[0].toString());
+                    yield xdagApi.xdag_getContractAccount(params[0].toString(), optionalString(params, 1));
                 }
                 case "xdag_callContract" -> {
                     if (params == null || params.length < 2 || params[1] == null
@@ -230,32 +225,35 @@ public class JsonRequestHandler implements JsonRpcRequestHandler {
                             params[1] == null ? null : params[1].toString(),
                             params.length > 2 && params[2] != null ? params[2].toString() : "",
                             params.length > 3 && params[3] != null ? params[3].toString() : "",
-                            params.length > 4 && params[4] != null ? params[4].toString() : "0");
+                            params.length > 4 && params[4] != null ? params[4].toString() : "0",
+                            optionalString(params, 5));
                 }
                 case "xdag_getXrcReceipt" -> {
                     validateParams(params, "Missing transaction hash parameter");
                     yield xdagApi.xdag_getXrcReceipt(params[0].toString());
                 }
                 case "xdag_personal_deployContract" -> {
-                    if (params == null || params.length < 2 || params[0] == null) {
-                        throw JsonRpcException.invalidParams("Missing init code or passphrase");
+                    if (params == null || params.length < 1 || params[0] == null) {
+                        throw JsonRpcException.invalidParams("Missing init code");
                     }
+                    rejectPassphrase(params, 4);
                     yield xdagApi.xdag_personal_deployContract(params[0].toString(),
                             params.length > 1 && params[1] != null ? params[1].toString() : "",
                             params.length > 2 && params[2] != null ? params[2].toString() : "0",
                             params.length > 3 && params[3] != null ? params[3].toString() : "0",
-                            params.length > 4 && params[4] != null ? params[4].toString() : "");
+                            "");
                 }
                 case "xdag_personal_callContract" -> {
-                    if (params == null || params.length < 2 || params[0] == null) {
-                        throw JsonRpcException.invalidParams("Missing contract address or passphrase");
+                    if (params == null || params.length < 1 || params[0] == null) {
+                        throw JsonRpcException.invalidParams("Missing contract address");
                     }
+                    rejectPassphrase(params, 5);
                     yield xdagApi.xdag_personal_callContract(params[0].toString(),
                             params.length > 1 && params[1] != null ? params[1].toString() : "",
                             params.length > 2 && params[2] != null ? params[2].toString() : "",
                             params.length > 3 && params[3] != null ? params[3].toString() : "0",
                             params.length > 4 && params[4] != null ? params[4].toString() : "0",
-                            params.length > 5 && params[5] != null ? params[5].toString() : "");
+                            "");
                 }
                 case "xdag_gasPrice" -> xdagApi.xdag_gasPrice();
                 case "xdag_estimateContractGas" -> {
@@ -275,8 +273,28 @@ public class JsonRequestHandler implements JsonRpcRequestHandler {
         } catch (JsonRpcException e) {
             throw e;
         } catch (Exception e) {
+            // Keep the wire message stable: exception text can contain database keys, file paths
+            // or payload bytes and must not be exposed to remote callers.
             log.error("Error handling request: {}", e.getMessage(), e);
-            throw JsonRpcException.internalError("Internal error: " + e.getMessage());
+            throw JsonRpcException.internalError("Internal error");
+        }
+    }
+
+    private String optionalString(Object[] params, int index) {
+        return params != null && params.length > index && params[index] != null
+                ? params[index].toString() : null;
+    }
+
+    /**
+     * Personal methods no longer accept a wallet passphrase. The node wallet must be unlocked
+     * locally by its operator; a passphrase sent over JSON would be stored in logs, browser
+     * history and proxy caches.
+     */
+    private void rejectPassphrase(Object[] params, int index) throws JsonRpcException {
+        if (params.length > index && params[index] != null
+                && !params[index].toString().trim().isEmpty()) {
+            throw JsonRpcException.invalidParams("wallet passphrases must not be sent over RPC; "
+                    + "unlock the node wallet locally");
         }
     }
 

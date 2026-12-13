@@ -59,6 +59,11 @@ dbe2744f0ba215656de863a0d2b3d20b8d3f711fdfe6544e5afc55adacd51fc1
 回执（8,192 块）、undo journal（256 块）、gas 市场记录（1,024 块）和状态摘要（1,024 块）的保留
 期限属于本地存储策略，不是共识规则；归档模式（`xrc.archive = true`）会关闭所有裁剪。
 
+费用核算是闭合的：销毁的 base fee 会从 `ADDRESS.AMOUNT_SUM` 中扣除，累计销毁量保存在合约状态中
+（并可通过 undo journal 恢复），`getSupply` 报告扣除销毁后的发行量。存储押金在付款方与协议押金池之间
+移动原生单位，其聚合值与销毁量一起写入 journal。矿工按有效小费 `(gasPrice - baseFee) * gasLimit`
+排序待处理合约交易，并在已打包 gas 上限之和将超过 30,000,000 时停止打包；剩余交易保留到下一主块。
+
 ## 强制执行
 
 节点启动时 `AbstractConfig` 通过 `ConsensusParams.validateXrc(...)` 校验配置：

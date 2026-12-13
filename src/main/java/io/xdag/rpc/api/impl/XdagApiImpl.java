@@ -39,6 +39,7 @@ import io.xdag.crypto.encoding.Base58;
 import io.xdag.crypto.exception.AddressFormatException;
 import io.xdag.crypto.keys.ECKeyPair;
 import io.xdag.net.Channel;
+import io.xdag.rpc.error.JsonRpcException;
 import io.xdag.rpc.model.request.TransactionRequest;
 import io.xdag.rpc.model.response.*;
 import io.xdag.rpc.server.core.JsonRpcServer;
@@ -308,7 +309,10 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
 
     @Override
     public String xdag_getTotalBalance() {
-        return String.format("%s", kernel.getBlockchain().getXdagStats().getBalance().toDecimal(9, XUnit.XDAG).toPlainString());
+        // AMOUNT_SUM is maintained by block application and by the contract engine, so it also
+        // reflects value moved and fees burned inside XRC transactions.
+        return String.format("%s",
+                kernel.getAddressStore().getAllBalance().toDecimal(9, XUnit.XDAG).toPlainString());
     }
 
     @Override
@@ -327,7 +331,8 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
                 .hashRateOurs(toQuantityJsonHex(hashrateOurs))
                 .hashRateTotal(toQuantityJsonHex(hashrateTotal))
                 .ourSupply(String.format("%s", blockchain.getSupply(xdagStats.nmain).toDecimal(9, XUnit.XDAG).toPlainString()))
-                .netSupply(String.format("%s", blockchain.getSupply(Math.max(xdagStats.nmain, xdagStats.totalnmain)).toDecimal(9, XUnit.XDAG).toPlainString()));
+                .netSupply(String.format("%s", blockchain.getSupply(Math.max(xdagStats.nmain, xdagStats.totalnmain)).toDecimal(9, XUnit.XDAG).toPlainString()))
+                .burnedSupply(String.format("%s", blockchain.getBurnedSupply().toDecimal(9, XUnit.XDAG).toPlainString()));
         return builder.build();
     }
 
@@ -367,7 +372,7 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
             return result;
         }
 
-        checkPassword(passphrase, result);
+        checkWalletUnlocked(result);
         if (result.getCode() != SUCCESS) {
             return result;
         }
@@ -418,7 +423,7 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
 
         UInt64 txNonce = UInt64.valueOf(new BigInteger(nonce));
 
-        checkPassword(passphrase, result);
+        checkWalletUnlocked(result);
         if (result.getCode() != SUCCESS) {
             return result;
         }
@@ -460,7 +465,7 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
 
         UInt64 txNonce = UInt64.valueOf(new BigInteger(nonce));
 
-        checkPassword(passphrase, result);
+        checkWalletUnlocked(result);
         if (result.getCode() != SUCCESS) {
             return result;
         }
@@ -842,17 +847,15 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
         }
     }
 
-    private void checkPassword(String passphrase, ProcessResponse result) {
-        Wallet wallet = new Wallet(kernel.getConfig());
-        try {
-            boolean res = wallet.unlock(passphrase);
-            if (!res) {
-                result.setCode(ERR_XDAG_WALLET_LOCKED);
-                result.setErrMsg("wallet unlock failed");
-            }
-        } catch (Exception e) {
-            result.setCode(ERR_XDAG_WALLET);
-            result.setErrMsg(e.getMessage());
+    /**
+     * Requires the node wallet to be unlocked by the operator. Passphrases are never accepted over
+     * RPC: the root of the wallet key is the node operator, not the remote caller.
+     */
+    private void checkWalletUnlocked(ProcessResponse result) {
+        Wallet wallet = kernel.getWallet();
+        if (wallet == null || !wallet.isUnlocked()) {
+            result.setCode(ERR_XDAG_WALLET_LOCKED);
+            result.setErrMsg("node wallet is locked; unlock it locally before sending transactions");
         }
     }
 
@@ -1082,7 +1085,14 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
 
     @Override
     public String xdag_getContractStorage(String address, String key) throws AddressFormatException {
+        return xdag_getContractStorage(address, key, null);
+    }
+
+    @Override
+    public String xdag_getContractStorage(String address, String key, String blockTag)
+            throws AddressFormatException {
         XrcEngine engine = requireXrc();
+        resolveBlockTag(blockTag);
         Bytes contract = parseContractAddress(address);
         byte[] slot = parseBytes32(key);
         io.xdag.evm.DataWord value = engine.getStorage(contract, Bytes32.wrap(slot));
@@ -1091,7 +1101,14 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
 
     @Override
     public Map<String, Object> xdag_getContractAccount(String address) throws AddressFormatException {
+        return xdag_getContractAccount(address, null);
+    }
+
+    @Override
+    public Map<String, Object> xdag_getContractAccount(String address, String blockTag)
+            throws AddressFormatException {
         XrcEngine engine = requireXrc();
+        resolveBlockTag(blockTag);
         Bytes contract = parseContractAddress(address);
         XrcAccount account = engine.getAccount(contract);
         Map<String, Object> result = new LinkedHashMap<>();
@@ -1106,7 +1123,14 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
 
     @Override
     public Map<String, Object> xdag_callContract(String from, String to, String data, String gas, String value) {
+        return xdag_callContract(from, to, data, gas, value, null);
+    }
+
+    @Override
+    public Map<String, Object> xdag_callContract(String from, String to, String data, String gas,
+                                                 String value, String blockTag) {
         XrcEngine engine = requireXrc();
+        resolveBlockTag(blockTag);
         try {
             Bytes sender = from == null || from.isBlank() ? Bytes.wrap(new byte[20]) : parseContractAddress(from);
             Bytes contract = parseContractAddress(to);
@@ -1187,7 +1211,7 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
     public ProcessResponse xdag_personal_deployContract(String initCodeHex, String gas, String gasPrice,
                                                         String value, String passphrase) {
         ProcessResponse result = ProcessResponse.builder().code(SUCCESS).build();
-        checkPassword(passphrase, result);
+        checkWalletUnlocked(result);
         if (result.getCode() != SUCCESS) {
             return result;
         }
@@ -1222,7 +1246,7 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
     public ProcessResponse xdag_personal_callContract(String address, String dataHex, String gas, String gasPrice,
                                                       String value, String passphrase) {
         ProcessResponse result = ProcessResponse.builder().code(SUCCESS).build();
-        checkPassword(passphrase, result);
+        checkWalletUnlocked(result);
         if (result.getCode() != SUCCESS) {
             return result;
         }
@@ -1283,6 +1307,48 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
         gas.put("baseFeeBurned", io.xdag.xrc.XrcConstants.BURN_BASE_FEE);
         gas.put("maxGasPerTransaction", engine.getMaxGasLimit());
         return gas;
+    }
+
+    /**
+     * Resolves an Ethereum style block tag for read-only contract queries.
+     *
+     * <p>XDAGJ persists a single committed state (plus a bounded reorg journal), so only the head
+     * is queryable. Tags that resolve to the head are served; a historical height is rejected with
+     * an explicit error instead of silently returning head state for an older block.</p>
+     */
+    private long resolveBlockTag(String blockTag) {
+        Blockchain chain = kernel.getBlockchain();
+        long head = chain == null ? 0L : chain.getLatestMainBlockNumber();
+        if (blockTag == null || blockTag.isBlank()) {
+            return head;
+        }
+        String tag = blockTag.trim().toLowerCase(java.util.Locale.ROOT);
+        switch (tag) {
+            case "latest", "pending", "safe", "finalized", "head" -> {
+                return head;
+            }
+            default -> {
+                // fall through to numeric parsing
+            }
+        }
+        long height;
+        try {
+            height = tag.startsWith("0x") ? Long.parseLong(tag.substring(2), 16) : Long.parseLong(tag);
+        } catch (NumberFormatException e) {
+            throw JsonRpcException.invalidParams("invalid block tag: " + blockTag);
+        }
+        if (height < 0) {
+            throw JsonRpcException.invalidParams("block tag cannot be negative: " + blockTag);
+        }
+        if (height > head) {
+            throw JsonRpcException.blockNotFound("block " + height + " is above the chain head " + head);
+        }
+        if (height != head) {
+            throw JsonRpcException.serverError("historical contract state at block " + height
+                    + " is not available; this node serves the latest committed state ("
+                    + head + ")");
+        }
+        return head;
     }
 
     private XrcEngine requireXrc() {

@@ -429,15 +429,40 @@ All interfaces are JSON-RPC 2.0 POST with the method prefix `xdag_`.
 | `xdag_xrcStatus` | – | Activation height, chainId, EVM version, base fee, block gas limit/target, last block gas used, payload cap, state digest |
 | `xdag_gasPrice` | – | Current base fee, suggested gas price, minimum base fee, burn flag, block gas limit/target, last block gas used |
 | `xdag_getContractCode` | `address` | Deployed bytecode (hex) |
-| `xdag_getContractStorage` | `address`, `slot` | Storage slot value (32-byte hex) |
-| `xdag_getContractAccount` | `address` | nonce, codeSize, exists, balance in native units |
-| `xdag_callContract` | `from`, `to`, `data`, `gas`, `value` | Read-only call (like `eth_call`), not persisted |
+| `xdag_getContractStorage` | `address`, `slot`, `[blockTag]` | Storage slot value (32-byte hex) |
+| `xdag_getContractAccount` | `address`, `[blockTag]` | nonce, codeSize, exists, balance in native units |
+| `xdag_callContract` | `from`, `to`, `data`, `gas`, `value`, `[blockTag]` | Read-only call (like `eth_call`), not persisted |
 | `xdag_getXrcReceipt` | `txHash` | receipt: success, gasUsed, gasPrice, feePaid, feeBurned, minerFee, returnData, logs, error |
 | `xdag_estimateContractGas` | `from`, `to`, `data`, `value` | Gas estimation (includes 12.5% + 5000 margin) |
-| `xdag_personal_deployContract` | `initCodeHex`, `gas`, `gasPrice`, `value`, `passphrase` | Deploy with the node's default wallet (returns `[txAddress, contractAddress, txHashHex]`) |
-| `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `gasPrice`, `value`, `passphrase` | Call with the node's default wallet (returns `[txAddress, contractAddress, txHashHex]`) |
+| `xdag_personal_deployContract` | `initCodeHex`, `gas`, `gasPrice`, `value` | Deploy with the node's default wallet (returns `[txAddress, contractAddress, txHashHex]`) |
+| `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `gasPrice`, `value` | Call with the node's default wallet (returns `[txAddress, contractAddress, txHashHex]`) |
 
 `address` accepts Base58Check or `0x` + 40 hex; `txHash` accepts `0x` + 64 hex or 32-byte Base58.
+`blockTag` accepts `latest`, `pending`, `safe`, `finalized` or the current head height. XDAGJ keeps a
+single committed state; a historical height returns an explicit error rather than head state.
+
+### 10.1 Operator security
+
+The RPC server refuses to bind a non-loopback address unless TLS is enabled **and** a bearer token is
+configured. Rate limits apply per source address, wallet-signing methods (`xdag_personal_*`) have a
+tighter budget (`rpc.rateLimit.personalPerSecond`, default 5/s, burst 10), and repeated
+authentication failures lock the source address. CORS is closed by default: only origins listed in
+`rpc.http.corsOrigins` may call the node from a browser. Wallet passphrases are never accepted over
+JSON-RPC; unlock the node wallet locally (or via `XDAGJ_WALLET_PASSWORD`) and let the bearer token
+authorize the call. Internal errors return a generic `Internal error` message.
+
+### 10.2 Fee accounting and miner packing
+
+`xdag_getXrcReceipt` separates `feeBurned` (base fee, destroyed) from `minerFee` (tip paid to the
+coinbase). The burned amount is subtracted from `ADDRESS.AMOUNT_SUM`, so `xdag_getTotalBalance`
+reflects the real sum of balances, and `xdag_getStatus.burnedSupply` / `getSupply` report supply net
+of burns. Deposit charges and refunds move native units in and out of the deposit pool and are
+journaled together with the burn so a reorg restores every counter.
+
+Miners order pending contract transactions by the effective tip
+`(gasPrice - baseFee) * gasLimit` and pack them until the sum of their gas limits reaches the
+30,000,000 block gas limit. Transactions that do not fit stay queued for the next block instead of
+being dropped or failing on the block gas limit.
 
 Example:
 
@@ -467,7 +492,9 @@ xdag> xrc receipt <txHash>
 automatically, submit the payload chain (tail→head) and then the transaction block, and broadcast them
 to peers. `gasPrice` is a bid in native units per gas; when omitted the node uses
 `xdag_gasPrice.suggestedGasPrice`. They return the transaction hash, the predicted contract address
-and the maximum gas cost of the transaction.
+and the maximum gas cost of the transaction. Both commands re-authenticate the node wallet before
+signing: the operator is prompted for the wallet password with echo disabled (no fallback to an
+echoing read), and the wallet must be unlocked for the command to run.
 
 ## 12. Java integration API
 

@@ -51,6 +51,9 @@ public class XrcContractStore {
     /** Native units held as refundable storage deposits. */
     public static final byte[] META_STORAGE_DEPOSIT_POOL =
             "storageDepositPool".getBytes(StandardCharsets.UTF_8);
+    /** Native units destroyed by contract gas fees (base fee burn). */
+    public static final byte[] META_BURNED_SUPPLY =
+            "burnedSupply".getBytes(StandardCharsets.UTF_8);
 
     private final KVSource<byte[], byte[]> db;
 

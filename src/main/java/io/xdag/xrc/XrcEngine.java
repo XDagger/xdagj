@@ -990,6 +990,29 @@ public class XrcEngine {
         }
     }
 
+    /**
+     * Native units destroyed by contract gas fees since genesis. The value is persisted in the
+     * contract state and journaled, so it is restored on a reorg and travels with a snapshot.
+     */
+    public long getBurnedSupplyNative() {
+        byte[] raw = contractStore.getMeta(XrcContractStore.META_BURNED_SUPPLY);
+        return raw == null ? 0L : Bytes.wrap(raw).toLong();
+    }
+
+    /**
+     * Converts native ledger units (2^32 per XDAG) to the nano-XDAG unit used by {@link XAmount}
+     * for display and aggregate accounting.
+     */
+    public static long nativeToNano(long nativeUnits) {
+        if (nativeUnits == 0L) {
+            return 0L;
+        }
+        return BigInteger.valueOf(nativeUnits)
+                .multiply(BigInteger.valueOf(1_000_000_000L))
+                .divide(BigInteger.ONE.shiftLeft(32))
+                .longValue();
+    }
+
     /** Native units currently held as refundable storage deposits. */
     public long getStorageDepositPool() {
         byte[] raw = contractStore.getMeta(XrcContractStore.META_STORAGE_DEPOSIT_POOL);
@@ -1085,6 +1108,41 @@ public class XrcEngine {
             puts.put(poolKey, longToBytes(updated));
         }
 
+        // 5. Closed accounting: the burned base fee disappears from the money supply, and storage
+        // deposits move native units out of address balances into the protocol deposit pool (or
+        // back). AMOUNT_SUM mirrors the actual sum of address balances and is journaled so that a
+        // reorg restores it exactly.
+        long burnedDelta = Math.max(0L, receipt.getFeeBurned());
+        if (burnedDelta != 0) {
+            byte[] burnedKey = XrcContractStore.metaKey(XrcContractStore.META_BURNED_SUPPLY);
+            byte[] oldBurned = contractStore.get(burnedKey);
+            long burned = oldBurned == null ? 0L : Bytes.wrap(oldBurned).toLong();
+            long updated;
+            try {
+                updated = Math.addExact(burned, burnedDelta);
+            } catch (ArithmeticException e) {
+                updated = Long.MAX_VALUE;
+            }
+            journal.add(XrcJournal.Entry.state(burnedKey, oldBurned));
+            puts.put(burnedKey, longToBytes(updated));
+        }
+        long amountSumDelta;
+        try {
+            amountSumDelta = Math.addExact(-burnedDelta, -depositPoolDelta);
+        } catch (ArithmeticException e) {
+            amountSumDelta = Long.MIN_VALUE / 2;
+        }
+        if (amountSumDelta != 0) {
+            XAmount oldSum = addressStore.getAllBalance();
+            XAmount delta = XAmount.ofXAmount(Math.abs(amountSumDelta));
+            XAmount newSum = amountSumDelta > 0 ? oldSum.add(delta) : oldSum.subtract(delta);
+            if (newSum.isNegative()) {
+                newSum = XAmount.ZERO;
+            }
+            journal.add(XrcJournal.Entry.amountSum(longToBytes(oldSum.toXAmount().toLong())));
+            addressStore.updateAllBalance(newSum);
+        }
+
         byte[] oldDigest = getStateDigest().toArray();
         if (journal.isEmpty()) {
             storeReceipt(receipt);
@@ -1171,9 +1229,12 @@ public class XrcEngine {
         List<byte[]> deletes = new ArrayList<>();
         List<XrcJournal.Entry> balances = new ArrayList<>();
         List<XrcJournal.Entry> states = new ArrayList<>();
+        List<XrcJournal.Entry> amountSums = new ArrayList<>();
         for (XrcJournal.Entry entry : journal.getEntries()) {
             if (entry.type == XrcJournal.ENTRY_BALANCE) {
                 balances.add(entry);
+            } else if (entry.type == XrcJournal.ENTRY_AMOUNT_SUM) {
+                amountSums.add(entry);
             } else {
                 states.add(entry);
             }
@@ -1192,6 +1253,10 @@ public class XrcEngine {
             } else {
                 ledger.setBalance(Bytes.wrap(entry.key), BigInteger.ZERO);
             }
+        }
+        for (XrcJournal.Entry entry : amountSums) {
+            long oldValue = entry.hadOldValue ? Bytes.wrap(entry.oldValue).toLong() : 0L;
+            addressStore.updateAllBalance(XAmount.ofXAmount(oldValue));
         }
         contractStore.putMeta(XrcContractStore.META_STATE_DIGEST, journal.getOldDigest());
     }
@@ -1513,17 +1578,20 @@ public class XrcEngine {
      */
     public XAmount gasBid(Block txBlock) {
         try {
-            XrcRemark remark = XrcRemark.parse(txBlock.getInfo().getRemark());
-            if (remark == null) {
+            XrcEnvelope envelope = envelopeOf(txBlock);
+            if (envelope == null) {
                 return XAmount.ZERO;
             }
-            XrcEnvelope envelope = XrcEnvelope.decode(
-                    XrcPayload.reassemble(txBlock, this::lookupRawBlock, remark));
-            BigInteger nativeCost = envelope.getMaxGasCost();
-            BigInteger nano = nativeCost.multiply(BigInteger.valueOf(1_000_000_000L))
+            // The base fee is burned, so only the tip above it is revenue for the miner. Ordering
+            // the orphan pool by gasLimit * gasPrice would overvalue a transaction whose whole bid
+            // is consumed by the burn.
+            long tipPerGas = Math.max(0L, envelope.getGasPrice() - getBaseFee());
+            BigInteger nativeTip = BigInteger.valueOf(tipPerGas)
+                    .multiply(BigInteger.valueOf(envelope.getGasLimit()));
+            BigInteger nano = nativeTip.multiply(BigInteger.valueOf(1_000_000_000L))
                     .divide(BigInteger.valueOf(1L << 32));
             if (nano.signum() == 0) {
-                nano = BigInteger.ONE;
+                return XAmount.ZERO;
             }
             if (nano.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
                 return XAmount.of(Long.MAX_VALUE);
@@ -1531,6 +1599,35 @@ public class XrcEngine {
             return XAmount.of(nano.longValueExact());
         } catch (Throwable t) {
             return XAmount.ZERO;
+        }
+    }
+
+    /**
+     * Gas limit declared by an XRC transaction block, or zero when the block is not an XRC
+     * transaction. Miners use this to keep the sum of packed gas limits inside the block gas
+     * limit.
+     */
+    public long gasLimitOf(Block txBlock) {
+        try {
+            XrcEnvelope envelope = envelopeOf(txBlock);
+            return envelope == null ? 0L : envelope.getGasLimit();
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
+    private XrcEnvelope envelopeOf(Block txBlock) {
+        if (txBlock == null || txBlock.getInfo() == null) {
+            return null;
+        }
+        try {
+            XrcRemark remark = XrcRemark.parse(txBlock.getInfo().getRemark());
+            if (remark == null) {
+                return null;
+            }
+            return XrcEnvelope.decode(XrcPayload.reassemble(txBlock, this::lookupRawBlock, remark));
+        } catch (XrcValidationException e) {
+            return null;
         }
     }
 
@@ -1568,6 +1665,8 @@ public class XrcEngine {
         status.put("lastAppliedHeight", getLastAppliedHeight());
         status.put("stateDigest", getStateDigest().toHexString());
         status.put("stateCorrupted", stateCorrupted);
+        status.put("burnedSupplyNative", getBurnedSupplyNative());
+        status.put("storageDepositPoolNative", getStorageDepositPool());
         status.put("nativeUnitsPerXdag", "4294967296");
         return status;
     }

@@ -62,4 +62,32 @@ public interface RPCSpec {
 
     String getRpcHttpsKeyFile();
 
+    /**
+     * Bearer token that every HTTP request must present. An empty or {@code null} value disables
+     * authentication; that is only accepted on a loopback bind.
+     */
+    String getRpcAuthToken();
+
+    /**
+     * Sustained number of JSON-RPC requests per second allowed for one source address.
+     */
+    int getRpcRateLimitPerSecond();
+
+    /**
+     * Maximum burst of JSON-RPC requests allowed for one source address.
+     */
+    int getRpcRateLimitBurst();
+
+    /**
+     * Sustained number of wallet-signing ({@code xdag_personal_*}) requests per second allowed for
+     * one source address. These calls can move funds or deploy contracts and are limited more
+     * aggressively than read-only calls.
+     */
+    int getRpcPersonalRateLimitPerSecond();
+
+    /**
+     * Maximum burst of wallet-signing requests allowed for one source address.
+     */
+    int getRpcPersonalRateLimitBurst();
+
 }

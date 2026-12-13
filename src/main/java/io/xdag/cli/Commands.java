@@ -897,6 +897,9 @@ public class Commands {
         if (gasPrice <= 0) {
             gasPrice = engine.getSuggestedGasPrice();
         }
+        if (!kernel.getWallet().isUnlocked()) {
+            return "the node wallet is locked; authenticate before deploying a contract";
+        }
         ECKeyPair key = kernel.getWallet().getDefKey();
         byte[] sender = toBytesAddress(key).toArray();
         UInt64 nonce = kernel.getAddressStore().getTxQuantity(sender).add(UInt64.ONE);
@@ -926,6 +929,9 @@ public class Commands {
         XrcEngine engine = requireXrcEngine();
         if (gasPrice <= 0) {
             gasPrice = engine.getSuggestedGasPrice();
+        }
+        if (!kernel.getWallet().isUnlocked()) {
+            return "the node wallet is locked; authenticate before calling a contract";
         }
         ECKeyPair key = kernel.getWallet().getDefKey();
         byte[] sender = toBytesAddress(key).toArray();

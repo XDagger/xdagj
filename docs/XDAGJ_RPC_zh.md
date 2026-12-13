@@ -35,14 +35,14 @@
 |---|---|---|
 | `xdag_xrcStatus` | 无 | 激活高度、chainId、锁定的 EVM 版本、base fee、主块 gas 上限/目标、上一主块 gas 用量、负载上限、最后应用高度和状态摘要 |
 | `xdag_getContractCode` | `address` | 已部署的字节码，以 `0x` 十六进制表示（没有代码时为空） |
-| `xdag_getContractStorage` | `address`, `slot` | 32 字节存储值，以 `0x` 十六进制表示（未设置时为零） |
-| `xdag_getContractAccount` | `address` | `exists`、EVM `nonce`、`codeSize`、以原生单位表示的账本余额、账本 nonce |
-| `xdag_callContract` | `from`, `to`, `data`, `gas`, `value` | 只读调用（等价于 `eth_call`）；`value` 以原生单位表示（1 XDAG = 2^32） |
+| `xdag_getContractStorage` | `address`, `slot`, `[blockTag]` | 32 字节存储值，以 `0x` 十六进制表示（未设置时为零） |
+| `xdag_getContractAccount` | `address`, `[blockTag]` | `exists`、EVM `nonce`、`codeSize`、以原生单位表示的账本余额、账本 nonce |
+| `xdag_callContract` | `from`, `to`, `data`, `gas`, `value`, `[blockTag]` | 只读调用（等价于 `eth_call`）；`value` 以原生单位表示（1 XDAG = 2^32） |
 | `xdag_getXrcReceipt` | `txHash` | 持久化回执：`success`、`gasUsed`、`gasPrice`、`feePaid`、`feeBurned`、`minerFee`、`returnData`、`logs`、`error`、`contractAddress` |
 | `xdag_estimateContractGas` | `from`, `to`, `data`, `value` | Gas 估算，含 12.5% + 5000 的余量 |
 | `xdag_gasPrice` | 无 | `baseFee`、`suggestedGasPrice`、`minBaseFee`、`baseFeeBurned`、`blockGasLimit`、`blockGasTarget`、`lastBlockGasUsed`、`maxGasPrice` |
-| `xdag_personal_deployContract` | `initCodeHex`, `gas`, `gasPrice`, `value`, `passphrase` | 使用节点钱包部署；返回 `[txAddress, contractAddress, txHashHex]` |
-| `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `gasPrice`, `value`, `passphrase` | 使用节点钱包调用；返回 `[txAddress, contractAddress, txHashHex]` |
+| `xdag_personal_deployContract` | `initCodeHex`, `gas`, `gasPrice`, `value` | 使用节点钱包部署；返回 `[txAddress, contractAddress, txHashHex]` |
+| `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `gasPrice`, `value` | 使用节点钱包调用；返回 `[txAddress, contractAddress, txHashHex]` |
 
 `address` 接受 20 字节 Base58Check 的 XDAG 地址，或 `0x` + 40 个十六进制字符。
 `txHash` 接受 `0x` + 64 个十六进制字符，或 32 字节 Base58Check 字符串。
@@ -55,6 +55,26 @@
   使用单笔交易上限（10,000,000 gas），因此更大的部署仍可估算。
 - `xdag_personal_deployContract` / `xdag_personal_callContract` 中，`gasPrice` 为空（或 `"0"`）
   表示使用 `xdag_gasPrice.suggestedGasPrice`。由于 base fee 恒为正，零出价永远不可能有效。
+- `blockTag` 接受 `latest`、`pending`、`safe`、`finalized` 或当前主链高度。XDAGJ 只保存一份已提交状态，
+  历史高度会返回明确错误，而不会静默返回主链状态。
+- `xdag_personal_*` 方法不再接受钱包口令。调用前请在本地（CLI）解锁节点钱包；通过 JSON 传递口令会被拒绝。
+- 所有 personal 方法按来源地址限流（`rpc.rateLimit.personalPerSecond`，默认 5 次/秒、突发 10 次）；
+  连续认证失败会临时锁定该地址。
+
+RPC 传输安全：
+
+```conf
+rpc.http.host = 127.0.0.1          # 绑定公网地址必须启用 TLS 且配置 rpc.auth.token
+rpc.enableHttps = true
+rpc.https.certFile = /etc/xdag/rpc.crt
+rpc.https.keyFile = /etc/xdag/rpc.key
+rpc.auth.token = <足够随机的令牌>   # 请求头 Authorization: Bearer <token>
+rpc.http.corsOrigins = https://wallet.example.com   # 留空表示禁止跨域访问
+```
+
+- 未配置 `rpc.auth.token` 时只允许回环地址访问。绑定非回环地址却未启用 TLS 和令牌时，节点会拒绝启动 RPC 服务。
+- 内部错误只返回通用的 `Internal error`，详细信息写入节点日志。
+- `xdag_getStatus` 新增 `burnedSupply`（合约引擎销毁的 gas base fee）。
 
 示例：
 

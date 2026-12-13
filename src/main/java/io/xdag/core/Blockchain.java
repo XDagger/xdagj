@@ -85,8 +85,16 @@ public interface Blockchain {
     // Calculate reward for given main block number
     XAmount getReward(long nmain);
 
-    // Calculate total supply at given main block number
+    /**
+     * Total supply issued at the given main block number, net of the gas base fees burned by the
+     * contract engine. Without XRC the value equals the issuance schedule.
+     */
     XAmount getSupply(long nmain);
+
+    /**
+     * Native-units-to-nano gas fees destroyed by the contract engine since genesis.
+     */
+    XAmount getBurnedSupply();
 
     // Get blocks within specified time range
     List<Block> getBlocksByTime(long starttime, long endtime);

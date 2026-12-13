@@ -491,16 +491,22 @@ public class XdagCli extends Launcher {
         return false;
     }
 
+    /**
+     * Reads a password with echo disabled.
+     *
+     * <p>There is intentionally no fallback to an echoing read: a password typed into a stream
+     * that echoes would end up in the terminal, the scrollback buffer and session recordings. When
+     * no console is attached the caller must supply the password through
+     * {@code XDAGJ_WALLET_PASSWORD} instead.</p>
+     */
     public String readPassword(String prompt) {
         Console console = System.console();
         if (console == null) {
-            if (prompt != null) {
-                System.out.print(prompt);
-                System.out.flush();
-            }
-            return scanner.nextLine();
+            throw new IllegalStateException("No console available for password input; "
+                    + "set XDAGJ_WALLET_PASSWORD instead");
         }
-        return new String(console.readPassword(prompt));
+        char[] password = console.readPassword(prompt);
+        return password == null ? null : new String(password);
     }
 
     public void makeSnapshot(boolean b) {

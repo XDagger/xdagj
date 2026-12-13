@@ -96,8 +96,10 @@ public class JsonRpcHandler extends SimpleChannelInboundHandler<FullHttpRequest>
             sendError(ctx, new JsonRpcError(e.getCode(), e.getMessage()), null);
             return;
         } catch (Exception e) {
+            // Do not echo parser details: they can disclose the request body and internal
+            // object-mapper configuration to unauthenticated clients.
             log.debug("Failed to parse JSON-RPC request", e);
-            sendError(ctx, new JsonRpcError(JsonRpcError.ERR_PARSE, "Invalid JSON request: " + e.getMessage()));
+            sendError(ctx, new JsonRpcError(JsonRpcError.ERR_PARSE, "Invalid JSON request"));
             return;
         }
 
@@ -108,8 +110,10 @@ public class JsonRpcHandler extends SimpleChannelInboundHandler<FullHttpRequest>
             log.debug("RPC error: {}", e.getMessage());
             sendError(ctx, new JsonRpcError(e.getCode(), e.getMessage()), rpcRequest);
         } catch (Exception e) {
+            // Log the full cause server-side and return a stable, sanitized message. Exception
+            // text frequently contains file paths, SQL/DB keys or even payload fragments.
             log.error("Error processing request", e);
-            sendError(ctx, new JsonRpcError(JsonRpcError.ERR_INTERNAL, "Internal error: " + e.getMessage()), rpcRequest);
+            sendError(ctx, new JsonRpcError(JsonRpcError.ERR_INTERNAL, "Internal error"), rpcRequest);
         }
     }
 
@@ -136,7 +140,7 @@ public class JsonRpcHandler extends SimpleChannelInboundHandler<FullHttpRequest>
             sendHttpResponse(ctx, content, HttpResponseStatus.OK);
         } catch (Exception e) {
             log.error("Error sending response", e);
-            sendError(ctx, new JsonRpcError(JsonRpcError.ERR_INTERNAL, "Error serializing response: " + e.getMessage()));
+            sendError(ctx, new JsonRpcError(JsonRpcError.ERR_INTERNAL, "Internal error"));
         }
     }
 
@@ -191,7 +195,36 @@ public class JsonRpcHandler extends SimpleChannelInboundHandler<FullHttpRequest>
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+        // The aggregator rejects bodies above rpc.http.maxContentLength before they reach this
+        // handler. Answer with 413 and a JSON-RPC shaped body instead of dropping the connection.
+        if (cause instanceof io.netty.handler.codec.TooLongFrameException
+                || cause instanceof io.netty.handler.codec.http.TooLongHttpContentException) {
+            log.debug("Rejected oversized JSON-RPC request: {}", cause.getMessage());
+            sendResponseStatus(ctx, HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE,
+                    new JsonRpcError(JsonRpcError.ERR_INVALID_REQUEST,
+                            "Request body is too large"));
+            return;
+        }
         log.error("Channel exception", cause);
         ctx.close();
+    }
+
+    private void sendResponseStatus(ChannelHandlerContext ctx, HttpResponseStatus status,
+                                    JsonRpcError error) {
+        try {
+            ByteBuf content = Unpooled.copiedBuffer(
+                    MAPPER.writeValueAsString(new JsonRpcErrorResponse(0, error)),
+                    StandardCharsets.UTF_8);
+            FullHttpResponse response = new DefaultFullHttpResponse(
+                    HttpVersion.HTTP_1_1, status, content);
+            response.headers()
+                    .set(HttpHeaderNames.CONTENT_TYPE, "application/json")
+                    .set(HttpHeaderNames.CONTENT_LENGTH, content.readableBytes())
+                    .set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
+            ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
+        } catch (Exception e) {
+            log.error("Error sending error response", e);
+            ctx.close();
+        }
     }
 }

@@ -35,14 +35,14 @@ that they may execute the EVM in a transient state overlay (nothing is persisted
 |---|---|---|
 | `xdag_xrcStatus` | none | Activation height, chainId, pinned EVM version, base fee, block gas limit/target, last block gas used, payload limits, last applied height and state digest |
 | `xdag_getContractCode` | `address` | Deployed bytecode as `0x` hex (empty when there is no code) |
-| `xdag_getContractStorage` | `address`, `slot` | 32-byte storage value as `0x` hex (zero when unset) |
-| `xdag_getContractAccount` | `address` | `exists`, EVM `nonce`, `codeSize`, ledger balance in native units, ledger nonce |
-| `xdag_callContract` | `from`, `to`, `data`, `gas`, `value` | Read-only call (`eth_call` equivalent); `value` is in native units (1 XDAG = 2^32) |
+| `xdag_getContractStorage` | `address`, `slot`, `[blockTag]` | 32-byte storage value as `0x` hex (zero when unset) |
+| `xdag_getContractAccount` | `address`, `[blockTag]` | `exists`, EVM `nonce`, `codeSize`, ledger balance in native units, ledger nonce |
+| `xdag_callContract` | `from`, `to`, `data`, `gas`, `value`, `[blockTag]` | Read-only call (`eth_call` equivalent); `value` is in native units (1 XDAG = 2^32) |
 | `xdag_getXrcReceipt` | `txHash` | Persisted receipt: `success`, `gasUsed`, `gasPrice`, `feePaid`, `feeBurned`, `minerFee`, `returnData`, `logs`, `error`, `contractAddress` |
 | `xdag_estimateContractGas` | `from`, `to`, `data`, `value` | Gas estimate with a 12.5% + 5000 margin |
 | `xdag_gasPrice` | – | `baseFee`, `suggestedGasPrice`, `minBaseFee`, `baseFeeBurned`, `blockGasLimit`, `blockGasTarget`, `lastBlockGasUsed`, `maxGasPrice` |
-| `xdag_personal_deployContract` | `initCodeHex`, `gas`, `gasPrice`, `value`, `passphrase` | Deploy with the node wallet; returns `[txAddress, contractAddress, txHashHex]` |
-| `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `gasPrice`, `value`, `passphrase` | Call with the node wallet; returns `[txAddress, contractAddress, txHashHex]` |
+| `xdag_personal_deployContract` | `initCodeHex`, `gas`, `gasPrice`, `value` | Deploy with the node wallet; returns `[txAddress, contractAddress, txHashHex]` |
+| `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `gasPrice`, `value` | Call with the node wallet; returns `[txAddress, contractAddress, txHashHex]` |
 
 `address` accepts a 20-byte Base58Check XDAG address or `0x` + 40 hex characters.
 `txHash` accepts `0x` + 64 hex characters or a 32-byte Base58Check string.
@@ -57,6 +57,29 @@ Read-only guarantees and gas defaults:
 - For `xdag_personal_deployContract` / `xdag_personal_callContract`, a blank `gasPrice` (or `"0"`)
   means "use `xdag_gasPrice.suggestedGasPrice`". A zero bid can never be valid because the base
   fee is positive.
+- `blockTag` accepts `latest`, `pending`, `safe`, `finalized` or the head height. XDAGJ keeps a
+  single committed state, so a historical height is rejected with an explicit error instead of
+  silently returning head state.
+- `xdag_personal_*` methods no longer accept a wallet passphrase. Unlock the node wallet locally
+  (CLI) before calling them; a passphrase sent in JSON is rejected.
+- All personal methods are rate limited per source address (`rpc.rateLimit.personalPerSecond`,
+  default 5/s with a burst of 10) and repeated authentication failures lock the source address.
+
+RPC transport security:
+
+```conf
+rpc.http.host = 127.0.0.1          # public binds require TLS and rpc.auth.token
+rpc.enableHttps = true
+rpc.https.certFile = /etc/xdag/rpc.crt
+rpc.https.keyFile = /etc/xdag/rpc.key
+rpc.auth.token = <long random token>   # Authorization: Bearer <token>
+rpc.http.corsOrigins = https://wallet.example.com   # empty = no cross-origin access
+```
+
+- Without `rpc.auth.token`, requests are only accepted on a loopback bind. Binding a non-loopback
+  address without TLS and a token makes the node refuse to start the RPC server.
+- Internal errors return a generic `Internal error` message; details stay in the node log.
+- `xdag_getStatus` also reports `burnedSupply` (gas base fees destroyed by the contract engine).
 
 Examples:
 

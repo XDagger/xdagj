@@ -33,6 +33,7 @@ import io.xdag.core.Block;
 import io.xdag.core.BlockchainImpl;
 import io.xdag.core.ImportResult;
 import io.xdag.core.XAmount;
+import io.xdag.core.XUnit;
 import io.xdag.core.XdagField;
 import io.xdag.crypto.SampleKeys;
 import io.xdag.crypto.keys.AddressUtils;
@@ -211,6 +212,41 @@ public class XrcIntegrationTest {
     }
 
     @Test
+    public void testReadOnlyQueriesDoNotMutateTheAddressStore() throws Exception {
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000,
+                engine.getSuggestedGasPrice(), 0, Bytes.fromHexString(RETURN42_INIT).toArray());
+        connectAndApply(deploy);
+        Bytes contract = deploy.getContractAddress();
+
+        org.apache.tuweni.bytes.MutableBytes unknownBytes = org.apache.tuweni.bytes.MutableBytes.create(20);
+        unknownBytes.fill((byte) 0x7a);
+        Bytes unknown = Bytes.wrap(unknownBytes);
+
+        long addressSizeBefore = addressStore.getAddressSize().toLong();
+        XAmount sumBefore = addressStore.getAllBalance();
+        UInt64 senderNonceBefore = addressStore.getExecutedNonceNum(sender20.toArray());
+
+        // A read-only call with a value transfer executes entirely in an in-memory overlay.
+        XrcExecutionResult call = engine.call(sender20, unknown, Bytes.EMPTY, 100_000, 1_000, false);
+        assertTrue(call.getError(), call.isSuccess());
+        // Reading a nonce of an unknown address must not create an EXECUTED_NONCE_NUM row, and the
+        // zero-value account must not be inserted into the ADDRESS column family.
+        assertEquals(UInt64.ZERO, addressStore.getExecutedNonceNum(unknown.toArray()));
+        assertNull(addressStore.getBalanceRaw(unknown.toArray()));
+
+        // Contract code, storage and account queries are pure reads as well.
+        engine.getCode(unknown);
+        engine.getStorage(unknown, Bytes32.ZERO);
+        engine.getAccount(unknown);
+
+        assertEquals(addressSizeBefore, addressStore.getAddressSize().toLong());
+        assertEquals(sumBefore, addressStore.getAllBalance());
+        assertEquals(senderNonceBefore, addressStore.getExecutedNonceNum(sender20.toArray()));
+        assertNull(addressStore.getBalanceRaw(unknown.toArray()));
+        assertEquals(Bytes.EMPTY, engine.getCode(unknown));
+    }
+
+    @Test
     public void testContractStorageIsPersistedAndCallable() throws Exception {
         XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 0,
                 Bytes.fromHexString(STORAGE_INIT).toArray(), XAmount.ZERO);
@@ -341,6 +377,62 @@ public class XrcIntegrationTest {
         BigInteger deposit = BigInteger.valueOf(engine.getStorageDepositPool() - depositBefore);
         assertEquals(senderBefore.subtract(fee).subtract(deposit),
                 engine.getLedger().getBalance(sender20));
+    }
+
+    @Test
+    public void testMinerGasBidUsesTheTipAboveTheBaseFee() throws Exception {
+        long gasLimit = 10_000_000L;
+        long gasPrice = 400L;
+        long baseFee = engine.getBaseFee();
+        XrcService.Submission submission = service.deploy(key, UInt64.ONE, gasLimit,
+                gasPrice, 0, Bytes.fromHexString(RETURN42_INIT).toArray());
+        connectPayloadsAndTransaction(submission);
+
+        // The base fee is burned, so only (gasPrice - baseFee) * gasLimit is revenue for the
+        // miner. Ordering by gasLimit * gasPrice would overvalue a low-tip transaction.
+        long expectedTipNano = XrcEngine.nativeToNano((gasPrice - baseFee) * gasLimit);
+        assertEquals(XAmount.of(expectedTipNano), engine.gasBid(submission.getTransactionBlock()));
+        assertEquals(gasLimit, engine.gasLimitOf(submission.getTransactionBlock()));
+    }
+
+    @Test
+    public void testClosedAccountingForBurnedFeesAndDeposits() throws Exception {
+        // Seed the aggregate with a realistic positive baseline: the test funds the sender
+        // directly through setBalanceRaw, which bypasses AMOUNT_SUM.
+        addressStore.updateAllBalance(XAmount.of(1000, XUnit.XDAG));
+        XAmount sumBefore = addressStore.getAllBalance();
+        long burnedBefore = engine.getBurnedSupplyNative();
+
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 400L, 0,
+                Bytes.fromHexString(STORAGE_INIT).toArray());
+        Block main = connectAndApply(deploy);
+
+        XrcReceipt receipt = engine.getReceipt(deploy.getTransactionBlock().getHashLow());
+        assertNotNull(receipt);
+        assertTrue(receipt.isSuccess());
+        long burned = receipt.getFeeBurned();
+        long deposit = engine.getStorageDepositPool();
+        assertTrue("the base fee must be burned", burned > 0);
+        assertTrue("new storage must be covered by a deposit", deposit > 0);
+
+        // AMOUNT_SUM mirrors the actual address balances: burned fees disappear from the supply
+        // and deposits move native units into the protocol deposit pool.
+        long expectedDelta = burned + deposit;
+        assertEquals(sumBefore.subtract(XAmount.ofXAmount(expectedDelta)), addressStore.getAllBalance());
+        assertEquals(burnedBefore + burned, engine.getBurnedSupplyNative());
+        assertEquals(XAmount.ofXAmount(burned), blockchain.getBurnedSupply());
+        // getSupply now reports the supply net of the burned base fee.
+        assertTrue(blockchain.getSupply(blockchain.getLatestMainBlockNumber())
+                .compareTo(blockchain.getBurnedSupply()) > 0);
+
+        // The miner tip is part of the main block fee that pools and explorers read.
+        assertEquals(XAmount.ofXAmount(receipt.getMinerFee()), main.getFee());
+
+        // A reorg restores the accounting exactly.
+        blockchain.unSetMain(main);
+        assertEquals(sumBefore, addressStore.getAllBalance());
+        assertEquals(burnedBefore, engine.getBurnedSupplyNative());
+        assertEquals(XAmount.ZERO, blockchain.getBurnedSupply());
     }
 
     @Test
@@ -713,6 +805,22 @@ public class XrcIntegrationTest {
      * Connects payload blocks, then the transaction block, then mines a main block that carries
      * the transaction and forces it onto the main chain.
      */
+    private void connectPayloadsAndTransaction(XrcService.Submission submission) {
+        List<Block> payloads = new ArrayList<>(submission.getPayloadBlocks());
+        for (int i = payloads.size() - 1; i >= 0; i--) {
+            Block payload = payloads.get(i);
+            ImportResult result = blockchain.tryToConnect(payload);
+            assertTrue("payload block rejected: " + result + " " + result.getErrorInfo(),
+                    result == ImportResult.IMPORTED_BEST || result == ImportResult.IMPORTED_NOT_BEST
+                            || result == ImportResult.EXIST || result == ImportResult.IN_MEM);
+        }
+        Block tx = submission.getTransactionBlock();
+        ImportResult txResult = blockchain.tryToConnect(tx);
+        assertTrue("transaction block rejected: " + txResult + " " + txResult.getErrorInfo(),
+                txResult == ImportResult.IMPORTED_BEST || txResult == ImportResult.IMPORTED_NOT_BEST
+                        || txResult == ImportResult.EXIST);
+    }
+
     private Block connectAndApply(XrcService.Submission submission) {
         List<Block> payloads = new ArrayList<>(submission.getPayloadBlocks());
         for (int i = payloads.size() - 1; i >= 0; i--) {

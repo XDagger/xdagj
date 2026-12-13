@@ -90,7 +90,7 @@ public class JsonRpcHandlerTest {
 
         // Verify response
         assertNotNull(response);
-        assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, response.status());
+        assertEquals(HttpResponseStatus.OK, response.status());
         assertEquals("http://localhost:3000", response.headers().get(HttpHeaderNames.ACCESS_CONTROL_ALLOW_ORIGIN));
         String content = response.content().toString(StandardCharsets.UTF_8);
 //        assertTrue(content.contains("Request too large");
@@ -112,7 +112,7 @@ public class JsonRpcHandlerTest {
 
         // Verify response
         assertNotNull(response);
-        assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, response.status());
+        assertEquals(HttpResponseStatus.OK, response.status());
         assertEquals("http://localhost:3000", response.headers().get(HttpHeaderNames.ACCESS_CONTROL_ALLOW_ORIGIN));
         String content = response.content().toString(StandardCharsets.UTF_8);
 //        assertTrue(content.contains("Only POST method is allowed");
@@ -134,7 +134,7 @@ public class JsonRpcHandlerTest {
 
         // Verify response
         assertNotNull(response);
-        assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, response.status());
+        assertEquals(HttpResponseStatus.OK, response.status());
         assertEquals("http://localhost:3000", response.headers().get(HttpHeaderNames.ACCESS_CONTROL_ALLOW_ORIGIN));
         String content = response.content().toString(StandardCharsets.UTF_8);
 //        assertTrue(content.contains("Content-Type must be application/json");
@@ -158,7 +158,7 @@ public class JsonRpcHandlerTest {
 
         // Verify response
         assertNotNull(response);
-        assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, response.status());
+        assertEquals(HttpResponseStatus.OK, response.status());
         assertEquals("http://localhost:3000", response.headers().get(HttpHeaderNames.ACCESS_CONTROL_ALLOW_ORIGIN));
         String content = response.content().toString(StandardCharsets.UTF_8);
 //        assertTrue(content.contains("Invalid JSON request");
@@ -227,7 +227,8 @@ public class JsonRpcHandlerTest {
         // Verify the complete error response structure
         assertTrue("Response should contain jsonrpc version", content.contains("\"jsonrpc\":\"2.0\""));
         assertTrue("Response should contain error code", content.contains("\"code\":-32603"));
-        assertTrue("Response should contain error message", content.contains("\"message\":\"Internal error: Internal error\""));
+        assertTrue("Response should contain error message", content.contains("\"message\":\"Internal error\""));
+        assertFalse("Internal exception details must not leak", content.contains("Internal error: Internal error"));
 //        assertTrue("Response should contain id", content.contains("\"id\":\"1\"");
         assertFalse("Response should not contain result", content.contains("\"result\""));
     }
