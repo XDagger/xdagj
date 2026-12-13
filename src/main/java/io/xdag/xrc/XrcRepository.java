@@ -110,13 +110,18 @@ public class XrcRepository implements Repository {
         return current == null ? new XrcAccount() : current.copy();
     }
 
+    /**
+     * CREATE conflict detection follows Ethereum: an account exists for this purpose only when it
+     * has code or a non-zero nonce. A balance alone (for example a dust pre-funding of a future
+     * contract address) must not prevent deployment.
+     */
     @Override
     public boolean exists(Bytes address) {
         XrcAccount account = readAccount(address);
-        if (account != null && account.hasCode()) {
-            return true;
+        if (account == null) {
+            return false;
         }
-        return getBalance(address).signum() > 0 || getNonce(address) > 0;
+        return account.hasCode() || account.getNonce() > 0;
     }
 
     @Override

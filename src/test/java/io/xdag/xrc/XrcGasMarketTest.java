@@ -50,6 +50,13 @@ public class XrcGasMarketTest {
     }
 
     @Test
+    public void testBaseFeeFloorPreventsZeroFeeRegime() {
+        assertEquals(XrcConstants.MIN_BASE_FEE, XrcGasMarket.nextBaseFee(XrcConstants.MIN_BASE_FEE, 0L));
+        assertEquals(XrcConstants.MIN_BASE_FEE, XrcGasMarket.nextBaseFee(XrcConstants.MIN_BASE_FEE + 1, 0L));
+        assertTrue(XrcConstants.MIN_BASE_FEE > 0);
+    }
+
+    @Test
     public void testBaseFeeIsBounded() {
         assertEquals(XrcConstants.MAX_BASE_FEE,
                 XrcGasMarket.nextBaseFee(XrcConstants.MAX_BASE_FEE, XrcConstants.BLOCK_GAS_LIMIT));
@@ -63,9 +70,13 @@ public class XrcGasMarketTest {
                 Bytes.wrap(new byte[20]), Bytes.wrap(new byte[20]), Bytes.EMPTY);
         long baseCost = new ConstantinopleSpec().getTransactionCost(
                 new XrcTransaction(envelope, 200L, 0));
+        long headerCost = new XrcGasSpec().getTransactionCost(
+                new XrcTransaction(envelope, 200L, 0)) - baseCost;
         long chainedCost = new XrcGasSpec().getTransactionCost(
                 new XrcTransaction(envelope, 200L, 3));
-        assertEquals(baseCost + 3 * XrcConstants.PAYLOAD_BLOCK_GAS, chainedCost);
+        assertEquals(baseCost + headerCost
+                        + 3L * XrcConstants.CHUNK_BYTES * XrcConstants.PAYLOAD_GAS_PER_BYTE,
+                chainedCost);
     }
 
     @Test

@@ -87,10 +87,16 @@ public final class XrcConstants {
     public static final long INITIAL_BASE_FEE = 200L;
 
     /** The base fee may fall to zero when blocks stay below the target. */
-    public static final long MIN_BASE_FEE = 0L;
+    public static final long MIN_BASE_FEE = 100L;
 
     /** Upper bound of the base fee to keep fee arithmetic inside a signed 64 bit value. */
     public static final long MAX_BASE_FEE = 10_000_000L;
+
+    /**
+     * The base-fee part of every gas payment is burned (EIP-1559 style); only the part of the bid
+     * above the base fee is paid to the miner. This makes base-fee manipulation cost real value.
+     */
+    public static final boolean BURN_BASE_FEE = true;
 
     /** Maximum change of the base fee per block: 1/8 (12.5%). */
     public static final long BASE_FEE_CHANGE_DENOMINATOR = 8L;
@@ -99,7 +105,18 @@ public final class XrcConstants {
     public static final long MAX_GAS_PRICE = 1_000_000_000L;
 
     /** Gas charged per payload block to account for DAG storage and propagation. */
-    public static final long PAYLOAD_BLOCK_GAS = 5_000L;
+    /**
+     * Payload bytes are charged at the same rate as non-zero calldata. A payload block carries
+     * 416 bytes, so the per-block surcharge is {@code 416 * 68 = 28,288} gas.
+     */
+    public static final long PAYLOAD_GAS_PER_BYTE = 68L;
+    public static final long PAYLOAD_BLOCK_GAS = 416L * PAYLOAD_GAS_PER_BYTE;
+
+    /**
+     * Gas cap for unauthenticated read-only RPC calls. The call does not pay a fee, so it must not
+     * be able to consume a full block's compute budget per request.
+     */
+    public static final long READ_ONLY_GAS_CAP = 1_000_000L;
 
     /** Size of the envelope commitment stored in the remark. */
     public static final int REMARK_HASH_BYTES = 24;
@@ -114,4 +131,14 @@ public final class XrcConstants {
     public static final byte STATE_RECEIPT = 0x03;
     public static final byte STATE_JOURNAL = 0x04;
     public static final byte STATE_META = 0x05;
+    public static final byte STATE_JOURNAL_INDEX = 0x06;
+    public static final byte STATE_RECEIPT_INDEX = 0x07;
+
+    /**
+     * Reorg window for undo journals. A deeper reorg cannot restore contract state from the
+     * journal and must be handled by a resync; receipts are retained for RPC history separately.
+     */
+    public static final long JOURNAL_RETENTION_BLOCKS = 256L;
+    /** Receipts are kept for roughly six days of main blocks and then pruned. */
+    public static final long RECEIPT_RETENTION_BLOCKS = 8192L;
 }

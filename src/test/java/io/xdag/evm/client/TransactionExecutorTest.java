@@ -124,10 +124,13 @@ public class TransactionExecutorTest extends TestTransactionBase {
         Spec spec = Spec.DEFAULT;
         FeeSchedule fs = spec.getFeeSchedule();
         int memWords = (0x88 + 31) / 32;
+        // The CALL transfers value to a dead account, so EIP-161 charges the new account cost
+        // before the 63/64 gas forwarding rule is applied.
         long availableGas = gas - spec.getTransactionCost(transaction) // basic cost
                 - OpCode.Tier.VeryLowTier.asInt() * 7 // 7 push ops
                 - fs.getCALL() // call
                 - fs.getVT_CALL() // extra: value transfer
+                - fs.getNEW_ACCT_CALL() // extra: value transfer to a dead account
                 - (fs.getMEMORY() * memWords + memWords * memWords / 512) // memory expansion
                 ;
         assertEquals(availableGas - availableGas / 64 + fs.getSTIPEND_CALL(),

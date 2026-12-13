@@ -159,8 +159,7 @@ public class XrcService {
         }
         XrcRemark remark = XrcRemark.fromEnvelope(envelope, chunkCount);
 
-        long intrinsic = new XrcGasSpec().getTransactionCost(
-                new XrcTransaction(envelope, gasPrice, chunkCount));
+        long intrinsic = intrinsicGas(envelope, chunkCount);
         if (gasLimit < intrinsic) {
             throw new XrcValidationException("gas limit " + gasLimit + " is below the intrinsic cost " + intrinsic);
         }
@@ -258,7 +257,9 @@ public class XrcService {
      * surcharge). The executor enforces this value at execution time.
      */
     public static long intrinsicGas(XrcEnvelope envelope, int chunkCount) {
-        return new XrcGasSpec().getTransactionCost(new XrcTransaction(envelope, envelope.getGasPrice(), chunkCount));
+        long cost = new XrcGasSpec().getTransactionCost(
+                new XrcTransaction(envelope, envelope.getGasPrice(), chunkCount));
+        return Math.addExact(cost, XrcGasSpec.memoryExpansionGas(envelope.getData().size()));
     }
 
     private void requireAvailable() {

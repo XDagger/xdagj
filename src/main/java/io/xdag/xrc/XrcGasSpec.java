@@ -38,9 +38,30 @@ public class XrcGasSpec extends ConstantinopleSpec {
     public long getTransactionCost(Transaction tx) {
         long cost = super.getTransactionCost(tx);
         if (tx instanceof XrcTransaction xrcTransaction) {
-            cost = Math.addExact(cost,
-                    Math.multiplyExact((long) xrcTransaction.getPayloadChunks(), XrcConstants.PAYLOAD_BLOCK_GAS));
+            // The 80-byte envelope header is real calldata and must be priced like the payload.
+            byte[] encoded = xrcTransaction.getEnvelope().getEncoded();
+            int headerBytes = Math.min(XrcConstants.ENVELOPE_HEADER_BYTES, encoded.length);
+            for (int i = 0; i < headerBytes; i++) {
+                cost = Math.addExact(cost, encoded[i] == 0
+                        ? getFeeSchedule().getTX_ZERO_DATA()
+                        : getFeeSchedule().getTX_NO_ZERO_DATA());
+            }
+            // Payload blocks cost the same per byte as non-zero calldata.
+            cost = Math.addExact(cost, Math.multiplyExact(
+                    (long) xrcTransaction.getPayloadChunks() * XrcConstants.CHUNK_BYTES,
+                    XrcConstants.PAYLOAD_GAS_PER_BYTE));
         }
         return cost;
+    }
+
+    /**
+     * EVM memory expansion cost for writing the top-level calldata at offset zero.
+     */
+    public static long memoryExpansionGas(int byteSize) {
+        if (byteSize <= 0) {
+            return 0L;
+        }
+        long words = (byteSize + 31L) / 32L;
+        return 3L * words + words * words / 512L;
     }
 }

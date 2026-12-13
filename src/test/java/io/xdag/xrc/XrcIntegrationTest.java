@@ -330,10 +330,13 @@ public class XrcIntegrationTest {
         assertTrue(receipt.isSuccess());
         assertEquals(gasPrice, receipt.getGasPrice());
         assertEquals(receipt.getGasUsed() * gasPrice, receipt.getFeePaid());
-        assertTrue(receipt.getFeePaid() > 0);
+        assertEquals(receipt.getFeePaid(), receipt.getFeeBurned() + receipt.getMinerFee());
+        assertTrue(receipt.getFeeBurned() > 0);
+        assertTrue(receipt.getMinerFee() > 0);
 
         BigInteger fee = BigInteger.valueOf(receipt.getFeePaid());
-        assertEquals(minerBefore.add(fee), engine.getLedger().getBalance(miner20));
+        BigInteger minerFee = BigInteger.valueOf(receipt.getMinerFee());
+        assertEquals(minerBefore.add(minerFee), engine.getLedger().getBalance(miner20));
         assertEquals(senderBefore.subtract(fee), engine.getLedger().getBalance(sender20));
     }
 
@@ -378,7 +381,112 @@ public class XrcIntegrationTest {
         assertNotNull(receipt);
         assertEquals(250L, receipt.getGasPrice());
         assertEquals(receipt.getGasUsed() * 250L, receipt.getFeePaid());
-        assertTrue(receipt.getFeePaid() > 0);
+        assertEquals(receipt.getFeePaid(), receipt.getFeeBurned() + receipt.getMinerFee());
+        assertTrue(receipt.getFeeBurned() > 0);
+        assertTrue(receipt.getMinerFee() > 0);
+    }
+
+
+    @Test
+    public void testForgedXrcTransactionIsRejectedBeforeMovingLedgerValue() throws Exception {
+        // Build a valid payload chain, then forge a transaction remark that commits to a different
+        // envelope hash. This is the audit XRC-01 shape: an "XRC1" remark must not switch off the
+        // ledger fee unless the envelope and payload are fully valid.
+        XrcService.Submission base = service.deploy(key, UInt64.ONE, 1_000_000, 300L, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray());
+        Block head = base.getPayloadBlocks().get(0);
+        ImportResult payloadResult = blockchain.tryToConnect(head);
+        assertTrue(payloadResult == ImportResult.IN_MEM || payloadResult == ImportResult.EXIST);
+
+        byte[] remark = new byte[32];
+        System.arraycopy(XrcConstants.REMARK_MAGIC, 0, remark, 0, 4);
+        remark[4] = XrcConstants.VERSION;
+        remark[5] = XrcOp.CREATE.getCode();
+        remark[6] = 0;
+        remark[7] = 1;
+        remark[8] = 0x7f; // deliberately wrong commitment
+
+        MutableBytes32 senderHash = MutableBytes32.create();
+        senderHash.set(8, sender20);
+        MutableBytes32 recipient = MutableBytes32.create();
+        recipient.set(8, miner20);
+        List<Address> links = new ArrayList<>();
+        links.add(new Address(senderHash, XdagField.FieldType.XDAG_FIELD_INPUT,
+                XAmount.of(1L << 32), true));
+        links.add(new Address(recipient, XdagField.FieldType.XDAG_FIELD_OUTPUT,
+                XAmount.of(1L << 32), true));
+        links.add(new Address(head.getHashLow(), XdagField.FieldType.XDAG_FIELD_OUT, XAmount.ZERO, false));
+        Block forged = Block.withRawRemark(config, XdagTime.getCurrentTimestamp(), links, null, false,
+                List.of(key), remark, 0, XAmount.ZERO, UInt64.valueOf(2));
+        forged.signOut(key);
+
+        BigInteger senderBefore = engine.getLedger().getBalance(sender20);
+        ImportResult result = blockchain.tryToConnect(forged);
+        assertEquals(ImportResult.INVALID_BLOCK, result);
+        assertTrue(result.getErrorInfo().toLowerCase().contains("xrc"));
+        assertEquals(senderBefore, engine.getLedger().getBalance(sender20));
+    }
+
+    @Test
+    public void testValidXrcTransactionWithLedgerValueIsRejected() throws Exception {
+        XrcService.Submission base = service.deploy(key, UInt64.ONE, 1_000_000, 300L, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray());
+        Block head = base.getPayloadBlocks().get(0);
+        ImportResult payloadResult = blockchain.tryToConnect(head);
+        assertTrue(payloadResult == ImportResult.IN_MEM || payloadResult == ImportResult.EXIST);
+
+        byte[] remark = new byte[32];
+        System.arraycopy(XrcConstants.REMARK_MAGIC, 0, remark, 0, 4);
+        remark[4] = XrcConstants.VERSION;
+        remark[5] = XrcOp.CREATE.getCode();
+        remark[6] = 0;
+        remark[7] = 1;
+        System.arraycopy(base.getEnvelope().getHash().toArray(), 0, remark, 8, 24);
+
+        MutableBytes32 senderHash = MutableBytes32.create();
+        senderHash.set(8, sender20);
+        MutableBytes32 recipient = MutableBytes32.create();
+        recipient.set(8, miner20);
+        List<Address> links = new ArrayList<>();
+        links.add(new Address(senderHash, XdagField.FieldType.XDAG_FIELD_INPUT,
+                XAmount.of(1L << 32), true));
+        links.add(new Address(recipient, XdagField.FieldType.XDAG_FIELD_OUTPUT,
+                XAmount.of(1L << 32), true));
+        links.add(new Address(head.getHashLow(), XdagField.FieldType.XDAG_FIELD_OUT, XAmount.ZERO, false));
+        Block tx = Block.withRawRemark(config, XdagTime.getCurrentTimestamp(), links, null, false,
+                List.of(key), remark, 0, XAmount.ZERO, UInt64.ONE);
+        tx.signOut(key);
+
+        ImportResult result = blockchain.tryToConnect(tx);
+        assertEquals(ImportResult.INVALID_BLOCK, result);
+        assertTrue(result.getErrorInfo().contains("zero-valued"));
+    }
+
+    @Test
+    public void testCreateWorksWhenTargetAddressIsPrefunded() throws Exception {
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 300L, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray());
+        // Griefing attempt from XRC-06: dust the predicted contract address before deployment.
+        addressStore.setBalanceRaw(deploy.getContractAddress().toArray(), UInt64.valueOf(1L));
+        connectAndApply(deploy);
+        XrcReceipt receipt = engine.getReceipt(deploy.getTransactionBlock().getHashLow());
+        assertNotNull(receipt);
+        assertTrue(receipt.getError(), receipt.isSuccess());
+        assertEquals(Bytes.fromHexString(RETURN42_RUNTIME), engine.getCode(deploy.getContractAddress()));
+    }
+
+    @Test
+    public void testPayloadBlocksStayInMemoryUntilReferenced() throws Exception {
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 300L, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray());
+        Block payload = deploy.getPayloadBlocks().get(0);
+        assertEquals(ImportResult.IN_MEM, blockchain.tryToConnect(payload));
+        assertNull(kernel.getBlockStore().getBlockByHash(payload.getHashLow(), true));
+        assertNotNull(blockchain.getBlockByHash(payload.getHashLow(), true));
+
+        ImportResult txResult = blockchain.tryToConnect(deploy.getTransactionBlock());
+        assertTrue(txResult == ImportResult.IMPORTED_BEST || txResult == ImportResult.IMPORTED_NOT_BEST);
+        assertNotNull(kernel.getBlockStore().getBlockByHash(payload.getHashLow(), true));
     }
 
     @Test
@@ -486,7 +594,7 @@ public class XrcIntegrationTest {
             ImportResult result = blockchain.tryToConnect(payload);
             assertTrue("payload block rejected: " + result + " " + result.getErrorInfo(),
                     result == ImportResult.IMPORTED_BEST || result == ImportResult.IMPORTED_NOT_BEST
-                            || result == ImportResult.EXIST);
+                            || result == ImportResult.EXIST || result == ImportResult.IN_MEM);
         }
         Block tx = submission.getTransactionBlock();
         ImportResult txResult = blockchain.tryToConnect(tx);

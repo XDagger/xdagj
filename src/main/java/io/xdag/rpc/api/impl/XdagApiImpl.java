@@ -1141,6 +1141,8 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
         result.put("gasUsed", receipt.getGasUsed());
         result.put("gasPrice", receipt.getGasPrice());
         result.put("feePaidNative", receipt.getFeePaid());
+        result.put("feeBurnedNative", receipt.getFeeBurned());
+        result.put("minerFeeNative", receipt.getMinerFee());
         result.put("valueNative", receipt.getValue());
         result.put("returnData", receipt.getReturnData().toHexString());
         result.put("error", receipt.getError());
@@ -1265,6 +1267,8 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
         gas.put("blockGasTarget", engine.getBlockGasTarget());
         gas.put("lastBlockGasUsed", engine.getLastBlockGasUsed());
         gas.put("maxGasPrice", io.xdag.xrc.XrcConstants.MAX_GAS_PRICE);
+        gas.put("minBaseFee", io.xdag.xrc.XrcConstants.MIN_BASE_FEE);
+        gas.put("baseFeeBurned", io.xdag.xrc.XrcConstants.BURN_BASE_FEE);
         gas.put("maxGasPerTransaction", engine.getMaxGasLimit());
         return gas;
     }

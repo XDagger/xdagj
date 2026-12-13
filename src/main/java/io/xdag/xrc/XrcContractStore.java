@@ -121,6 +121,35 @@ public class XrcContractStore {
         return Bytes.concatenate(Bytes.of(XrcConstants.STATE_JOURNAL), txHash32).toArray();
     }
 
+    public static byte[] journalIndexKey(long height, Bytes txHash32) {
+        return Bytes.concatenate(Bytes.of(XrcConstants.STATE_JOURNAL_INDEX),
+                Bytes.wrap(longToBytes(height)), txHash32).toArray();
+    }
+
+    public static byte[] journalHeightPrefix(long height) {
+        return Bytes.concatenate(Bytes.of(XrcConstants.STATE_JOURNAL_INDEX),
+                Bytes.wrap(longToBytes(height))).toArray();
+    }
+
+    public static byte[] receiptIndexKey(long height, Bytes txHash32) {
+        return Bytes.concatenate(Bytes.of(XrcConstants.STATE_RECEIPT_INDEX),
+                Bytes.wrap(longToBytes(height)), txHash32).toArray();
+    }
+
+    public static byte[] receiptHeightPrefix(long height) {
+        return Bytes.concatenate(Bytes.of(XrcConstants.STATE_RECEIPT_INDEX),
+                Bytes.wrap(longToBytes(height))).toArray();
+    }
+
+    private static byte[] longToBytes(long value) {
+        byte[] out = new byte[8];
+        for (int i = 7; i >= 0; i--) {
+            out[i] = (byte) value;
+            value >>>= 8;
+        }
+        return out;
+    }
+
     public static byte[] metaKey(byte[] name) {
         return Bytes.concatenate(Bytes.of(XrcConstants.STATE_META), Bytes.wrap(name)).toArray();
     }

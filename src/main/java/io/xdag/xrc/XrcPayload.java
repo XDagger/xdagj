@@ -258,7 +258,7 @@ public final class XrcPayload {
         for (int i = 0; i < expected; i++) {
             Block payload = blockLookup.apply(next);
             if (payload == null) {
-                throw new XrcValidationException("payload block not found: " + next.toHexString());
+                throw new XrcValidationException("payload block not found: " + next.toHexString(), next);
             }
             if (!isPayloadBlock(payload)) {
                 throw new XrcValidationException("reference is not an XRC payload block: "

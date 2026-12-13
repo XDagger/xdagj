@@ -29,9 +29,11 @@ import static io.xdag.evm.OpCode.REVERT;
 import static io.xdag.utils.EVMUtils.getSizeInWords;
 
 import io.xdag.evm.chainspec.Spec;
+import io.xdag.evm.client.Repository;
 import io.xdag.evm.program.Program;
 import io.xdag.evm.program.Stack;
 import io.xdag.evm.program.exception.ExceptionFactory;
+import io.xdag.evm.program.exception.OutOfGasException;
 import io.xdag.evm.program.exception.ReturnDataCopyIllegalBoundsException;
 import io.xdag.evm.program.exception.StaticCallModificationException;
 import lombok.extern.slf4j.Slf4j;
@@ -85,9 +87,25 @@ public class EVM {
         return gasCost;
     }
 
+    /**
+     * Returns whether an account is dead as defined by EIP-161: it has no nonce, no balance and
+     * no code. A missing account is dead as well.
+     *
+     * @param program the currently executing program, used to access the repository
+     * @param addr the account address
+     * @return true if the account is dead, false otherwise
+     */
     private boolean isDeadAccount(Program program, Bytes addr) {
-        // TODO: check EVM specification
-        return false;
+        // Precompiled contracts are not accounts and must not receive the EIP-161 new-account
+        // surcharge even though they have no stored code or balance.
+        if (spec.getPrecompiledContracts().getContractForAddress(DataWord.of(addr)) != null) {
+            return false;
+        }
+        Repository repository = program.getRepository();
+        Bytes code = repository.getCode(addr);
+        return repository.getNonce(addr) == 0
+                && repository.getBalance(addr).signum() == 0
+                && (code == null || code.isEmpty());
     }
 
     public void step(Program program) {
@@ -295,6 +313,11 @@ public class EVM {
                 case LOG2:
                 case LOG3:
                 case LOG4:
+                    // Reject logs in a static context before charging any gas, so the failure is
+                    // always reported as a StaticCallModificationException.
+                    if (program.isStaticCall())
+                        throw new StaticCallModificationException();
+
                     int nTopics = op.val() - OpCode.LOG0.val();
 
                     BigInteger dataSize = stack.get(stack.size() - 2).value();
@@ -1088,8 +1111,14 @@ public class EVM {
         } catch (RuntimeException e) {
             program.setException(e);
         } catch (StackOverflowError soe) {
-            log.error("\n !!! StackOverflowError: update your java run command with -Xss2M !!!\n", soe);
-            System.exit(-1);
+            // A JVM stack overflow must never terminate the node. Convert it into a
+            // deterministic EVM failure: consume all gas of this frame, drop the pending
+            // refunds and stop execution so the caller can roll the frame back.
+            log.error("EVM execution exhausted the JVM stack; failing the frame deterministically", soe);
+            program.setException(new OutOfGasException("EVM execution stack exhausted"));
+            program.spendAllGas();
+            program.resetFutureRefund();
+            program.stop();
         }
     }
 

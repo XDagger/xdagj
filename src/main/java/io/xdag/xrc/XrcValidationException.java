@@ -24,16 +24,34 @@
 
 package io.xdag.xrc;
 
+import org.apache.tuweni.bytes.Bytes32;
+
 /**
  * Raised when an XRC envelope, payload block or transaction is malformed.
  */
 public class XrcValidationException extends Exception {
 
+    private final Bytes32 missingRef;
+
     public XrcValidationException(String message) {
+        this(message, (Bytes32) null);
+    }
+
+    public XrcValidationException(String message, Bytes32 missingRef) {
         super(message);
+        this.missingRef = missingRef;
     }
 
     public XrcValidationException(String message, Throwable cause) {
         super(message, cause);
+        this.missingRef = null;
+    }
+
+    /**
+     * Hash of the payload block that is not available yet, or {@code null} when the failure is
+     * not caused by a missing block.
+     */
+    public Bytes32 getMissingRef() {
+        return missingRef;
     }
 }

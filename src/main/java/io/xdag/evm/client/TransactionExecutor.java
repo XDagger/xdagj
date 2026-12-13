@@ -62,7 +62,12 @@ public class TransactionExecutor {
                                Spec spec, ProgramInvokeFactory invokeFactory, long gasUsedInTheBlock) {
         this.tx = tx;
         this.block = block;
-        this.basicTxCost = spec.getTransactionCost(tx);
+        long baseCost = spec.getTransactionCost(tx);
+        if (tx instanceof io.xdag.xrc.XrcTransaction) {
+            baseCost = Math.addExact(baseCost,
+                    io.xdag.xrc.XrcGasSpec.memoryExpansionGas(tx.getData().size()));
+        }
+        this.basicTxCost = baseCost;
 
         this.repo = repo;
         this.blockStore = blockStore;

@@ -968,6 +968,8 @@ public class Commands {
         sb.append("  gasUsed   : ").append(receipt.getGasUsed()).append("\n");
         sb.append("  gasPrice  : ").append(receipt.getGasPrice()).append(" native/gas\n");
         sb.append("  feePaid   : ").append(receipt.getFeePaid()).append(" native units\n");
+        sb.append("  feeBurned : ").append(receipt.getFeeBurned()).append(" native units\n");
+        sb.append("  minerFee  : ").append(receipt.getMinerFee()).append(" native units\n");
         sb.append("  contract  : ").append(Base58.encodeCheck(receipt.getContract())).append("\n");
         sb.append("  returnData: ").append(receipt.getReturnData().toHexString()).append("\n");
         if (!receipt.getError().isEmpty()) {
