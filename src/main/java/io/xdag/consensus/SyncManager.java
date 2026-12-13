@@ -46,6 +46,7 @@ import org.apache.tuweni.bytes.Bytes32;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -65,6 +66,10 @@ public class SyncManager extends AbstractXdagLifecycle {
     public static final int MAX_SIZE = 500000;
     // Number of keys to remove when syncMap exceeds MAX_SIZE
     public static final int DELETE_NUM = 5000;
+    // Maximum number of blocks waiting for the same missing parent.
+    public static final int MAX_QUEUE_PER_HASH = 64;
+    // Maximum number of blocks one peer may keep waiting in syncMap.
+    public static final int MAX_PENDING_PER_PEER = 8192;
 
     private static final ThreadFactory factory = new BasicThreadFactory.Builder()
             .namingPattern("SyncManager-thread-%d")
@@ -92,6 +97,11 @@ public class SyncManager extends AbstractXdagLifecycle {
      * Queue for polling oldest blocks
      */
     private ConcurrentLinkedQueue<Bytes32> syncQueue = new ConcurrentLinkedQueue<>();
+    /**
+     * Number of blocks currently waiting in {@link #syncMap} per origin peer. Bounds the memory a
+     * single peer can pin through missing-parent chains.
+     */
+    private final ConcurrentHashMap<String, Integer> pendingPerPeer = new ConcurrentHashMap<>();
 
     private ScheduledExecutorService checkStateTask;
 
@@ -233,45 +243,88 @@ public class SyncManager extends AbstractXdagLifecycle {
         if (syncMap.size() >= MAX_SIZE) {
             // Evict with the map iterator. Copying the whole key set for every evicted entry made
             // insertion O(n) per entry and turned a large NO_PARENT backlog into a CPU spike.
-            int removed = 0;
-            for (java.util.Iterator<Bytes32> iterator = syncMap.keySet().iterator();
-                 iterator.hasNext() && removed < DELETE_NUM; removed++) {
-                iterator.next();
+            int removedQueues = 0;
+            for (java.util.Iterator<Map.Entry<Bytes32, Queue<BlockWrapper>>> iterator =
+                 syncMap.entrySet().iterator();
+                 iterator.hasNext() && removedQueues < DELETE_NUM; removedQueues++) {
+                Queue<BlockWrapper> evicted = iterator.next().getValue();
+                for (BlockWrapper evictedBlock : evicted) {
+                    releasePending(evictedBlock);
+                }
                 iterator.remove();
             }
-            if (removed > 0) {
-                blockchain.getXdagStats().nwaitsync -= removed;
-            }
         }
-        AtomicBoolean r = new AtomicBoolean(true);
+        String peer = peerOf(blockWrapper);
+        if (pendingCount(peer) >= MAX_PENDING_PER_PEER) {
+            log.debug("Peer {} reached the pending-block limit; dropping block {}",
+                    peer, blockWrapper.getBlock().getHashLow());
+            return false;
+        }
+        AtomicBoolean resend = new AtomicBoolean(true);
         long now = System.currentTimeMillis();
+        blockWrapper.setTime(now);
 
         Queue<BlockWrapper> newQueue = Queues.newConcurrentLinkedQueue();
-        blockWrapper.setTime(now);
         newQueue.add(blockWrapper);
-        blockchain.getXdagStats().nwaitsync++;
-
-        syncMap.merge(hashLow, newQueue,
-                (oldQ, newQ) -> {
-                    blockchain.getXdagStats().nwaitsync--;
-                    for (BlockWrapper b : oldQ) {
-                        if (b.getBlock().getHashLow().equals(blockWrapper.getBlock().getHashLow())) {
-                            // after 64 sec must resend block request
-                            if (now - b.getTime() > 64 * 1000) {
-                                b.setTime(now);
-                                r.set(true);
-                            } else {
-                                // TODO: Consider timeout for unreceived request block
-                                r.set(false);
-                            }
-                            return oldQ;
+        Queue<BlockWrapper> existing = syncMap.putIfAbsent(hashLow, newQueue);
+        boolean added;
+        if (existing == null) {
+            added = true;
+        } else {
+            added = false;
+            synchronized (existing) {
+                for (BlockWrapper b : existing) {
+                    if (b.getBlock().getHashLow().equals(blockWrapper.getBlock().getHashLow())) {
+                        // after 64 sec must resend block request
+                        if (now - b.getTime() > 64 * 1000) {
+                            b.setTime(now);
+                            resend.set(true);
+                        } else {
+                            // TODO: Consider timeout for unreceived request block
+                            resend.set(false);
                         }
+                        break;
                     }
-                    oldQ.add(blockWrapper);
-                    r.set(true);
-                    return oldQ;
-                });
-        return r.get();
+                }
+                if (resend.get()) {
+                    if (existing.size() < MAX_QUEUE_PER_HASH) {
+                        existing.add(blockWrapper);
+                        added = true;
+                    } else {
+                        resend.set(false);
+                    }
+                }
+            }
+        }
+        if (added) {
+            pendingPerPeer.merge(peer, 1, Integer::sum);
+            blockchain.getXdagStats().nwaitsync++;
+        }
+        return resend.get();
+    }
+
+    /** Origin peer identity used for the pending-block quota. */
+    private static String peerOf(BlockWrapper wrapper) {
+        return wrapper.getRemotePeer() == null
+                ? "unknown"
+                : wrapper.getRemotePeer().getIp() + ":" + wrapper.getRemotePeer().getPort();
+    }
+
+    private int pendingCount(String peer) {
+        return pendingPerPeer.getOrDefault(peer, 0);
+    }
+
+    /** Removes one queued block from the per-peer accounting. */
+    private void releasePending(BlockWrapper wrapper) {
+        String peer = peerOf(wrapper);
+        pendingPerPeer.computeIfPresent(peer, (key, count) -> count <= 1 ? null : count - 1);
+        blockchain.getXdagStats().nwaitsync = Math.max(0,
+                blockchain.getXdagStats().nwaitsync - 1);
+    }
+
+    /** Number of blocks currently waiting for {@code peer}; exposed for tests and diagnostics. */
+    public int getPendingCount(String peer) {
+        return pendingCount(peer);
     }
 
     /**
@@ -283,7 +336,7 @@ public class SyncManager extends AbstractXdagLifecycle {
         Queue<BlockWrapper> queue = syncMap.getOrDefault(block.getHashLow(), null);
         if (queue != null) {
             syncMap.remove(block.getHashLow());
-            blockchain.getXdagStats().nwaitsync--;
+            queue.forEach(this::releasePending);
             queue.forEach(bw -> {
                 ImportResult importResult = importBlock(bw);
                 switch (importResult) {

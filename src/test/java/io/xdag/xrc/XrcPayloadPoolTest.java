@@ -137,6 +137,28 @@ public class XrcPayloadPoolTest {
     }
 
     @Test
+    public void testBlocksInRangeReturnsTimestampOrderedSnapshot() {
+        XrcPayloadPool pool = new XrcPayloadPool(64, 64, 1L << 20);
+        List<Block> older = chain(1000, 1000);
+        List<Block> newer = chain(1000, 2000);
+        for (Block block : older) {
+            pool.put(block, "peer-a");
+        }
+        for (Block block : newer) {
+            pool.put(block, "peer-a");
+        }
+        List<Block> range = pool.blocksInRange(1500, 2500);
+        assertEquals(newer.size(), range.size());
+        assertTrue(range.stream().allMatch(block -> block.getTimestamp() >= 1500
+                && block.getTimestamp() <= 2500));
+        for (int i = 1; i < range.size(); i++) {
+            assertTrue(range.get(i - 1).getTimestamp() <= range.get(i).getTimestamp());
+        }
+        assertEquals(older.size() + newer.size(), pool.blocksInRange(0, 5000).size());
+        assertTrue(pool.blocksInRange(3000, 4000).isEmpty());
+    }
+
+    @Test
     public void testRemoveChainWalksSuccessorsAndUpdatesCounters() {
         XrcPayloadPool pool = new XrcPayloadPool(16, 16, 1L << 20);
         List<Block> chain = chain(2000, 1000);

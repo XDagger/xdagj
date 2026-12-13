@@ -2334,6 +2334,11 @@ public class BlockchainImpl implements Blockchain {
     }
 
     @Override
+    public List<Block> getPoolBlocksByTime(long starttime, long endtime) {
+        return payloadPool.blocksInRange(starttime, endtime);
+    }
+
+    @Override
     public void startCheckMain(long period) {
         if (checkLoop == null) {
             return;

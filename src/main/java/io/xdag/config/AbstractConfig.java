@@ -222,11 +222,16 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
 
     @Override
     public String getClientId() {
-        return String.format("%s/v%s-%s/%s",
+        String clientId = String.format("%s/v%s-%s/%s",
                 Constants.CLIENT_NAME,
                 Constants.CLIENT_VERSION,
                 SystemUtils.OS_NAME,
                 SystemUtils.OS_ARCH);
+        if (xrcEnabled) {
+            // Signed handshake metadata: peers must agree on the XRC chain id and activation height.
+            return io.xdag.net.ForkIdentity.encode(clientId, xrcChainId, xrcActivationHeight);
+        }
+        return clientId;
     }
 
     @Override

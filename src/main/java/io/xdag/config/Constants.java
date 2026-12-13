@@ -91,9 +91,13 @@ public class Constants {
         NEW_LINK
     }
 
-    public static final short MAINNET_VERSION = 0;
-    public static final short TESTNET_VERSION = 0;
-    public static final short DEVNET_VERSION = 0;
+    /**
+     * Wire-protocol version. Version 1 is the XRC-capable fork: nodes running the previous
+     * version are rejected during the handshake instead of syncing blocks they cannot validate.
+     */
+    public static final short MAINNET_VERSION = 1;
+    public static final short TESTNET_VERSION = 1;
+    public static final short DEVNET_VERSION = 1;
 
     /**
      * Flat anti-spam fee for legacy (non-XRC) account transactions. Contract transactions do not

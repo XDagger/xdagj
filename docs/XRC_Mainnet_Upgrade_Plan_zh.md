@@ -42,9 +42,12 @@
 | base fee 变化 | 每块最多 `12.5%`（`1/8`） | 代码常量 |
 | base fee 上下限 | `100` / `10,000,000` 原生单位/gas | 代码常量；下限防止进入零费用状态 |
 | base fee 销毁 | base fee 部分 100% 销毁 | 代码常量 `BURN_BASE_FEE`；只有 tip 支付给矿工 |
-| payload gas 附加费 | 每个 payload 区块 `5,000` gas | 代码常量 |
+| payload gas 附加费 | 每个 payload 区块 `28,288` gas | 代码常量（`416` 字节 × `68` gas/字节） |
 | 单笔 gas 上限 | `10,000,000` | 代码常量，**不可配置** |
 | 协议 payload 上限 | `64` 块（26 KB） | 代码常量，**不可配置** |
+| 单主块 payload 上限 | `256` 个分块 | 代码常量；一个主块内所有 XRC 交易的 payload 分块总数 |
+| 单发送者单块 payload 上限 | `128` 个分块 | 代码常量；单个发送者不能用一个块填满 payload |
+| 存储押金 | `100,000` 原生单位/字节 | 新增合约代码/存储的可退还押金，由协议持有 |
 
 `xrc.maxGasLimit` / `xrc.maxPayloadChunks` 是**本地策略**（钱包/API 限制），代码会分别夹紧到
 协议常量；即使运营者配置得更小，节点仍按协议上限校验交易，因此不会产生共识分歧。发布配置
@@ -52,7 +55,15 @@
 
 gas 市场状态（`baseFee`、按高度的 `baseFee/<height>` 与 `gasUsed/<height>`）是存放在 `CONTRACT`
 库中的共识状态。主块 gas 用量与下一 base fee 在主块完成时混入状态摘要，并可在重组时恢复。journal
-保留 256 个主块，receipt 保留 8,192 个；更深的回滚不能依赖 journal。
+保留 256 个主块，receipt 保留 8,192 个，gas 市场记录与状态摘要保留 1,024 个；归档节点可设置
+`xrc.archive = true` 保留全部历史。更深的回滚不能依赖 journal。
+
+线协议版本升级为 **1**（硬分叉边界）。签名握手 client id 还会携带
+`+xrc.<chainId>.<activationHeight>`；v1.0.0 节点会拒绝版本、`SMART_CONTRACT` capability 或分叉标识
+不匹配的对等节点，避免在无法校验的情况下继续同步。
+
+新节点同步不再依赖单个对等节点一直在线：仍在内存池中的 payload 区块会通过正常的 `BLOCKS_REPLY`
+流发送；交易始终未进入主链的 payload 链会在 512 个区块后回收。
 
 发布时必须提供**带校验和的配置文件**（例如 `xdag-mainnet.conf.sha256`），并在升级公告中公示。
 节点启动时建议在监控中比对 `xdag_xrcStatus` 返回的上述值。

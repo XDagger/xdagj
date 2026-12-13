@@ -208,6 +208,22 @@ public final class XrcPayloadPool {
     }
 
     /**
+     * Returns a snapshot of the buffered payload blocks whose timestamp is inside the range, in
+     * timestamp order. Used to serve payloads that are not persisted yet to syncing peers.
+     */
+    public synchronized java.util.List<Block> blocksInRange(long startTimestamp, long endTimestamp) {
+        java.util.List<Block> result = new java.util.ArrayList<>();
+        for (Entry entry : blocks.values()) {
+            long time = entry.block.getTimestamp();
+            if (time >= startTimestamp && time <= endTimestamp) {
+                result.add(entry.block);
+            }
+        }
+        result.sort(java.util.Comparator.comparingLong(Block::getTimestamp));
+        return result;
+    }
+
+    /**
      * Drops the oldest buffered payloads. Used when a node switches networks or clears its pool.
      */
     public synchronized void clear() {

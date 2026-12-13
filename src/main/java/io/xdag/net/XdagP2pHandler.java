@@ -27,6 +27,8 @@ import io.xdag.core.*;
 import io.xdag.crypto.core.CryptoProvider;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -113,6 +115,25 @@ public class XdagP2pHandler extends SimpleChannelInboundHandler<Message> {
 
     private byte[] secret = CryptoProvider.nextBytes(InitMessage.SECRET_LENGTH);
     private long timestamp = System.currentTimeMillis();
+
+    /** Upper bound of blocks served for one BLOCKS_REQUEST. */
+    private static final int MAX_BLOCKS_PER_REPLY = 4096;
+    /** Maximum number of outstanding block requests remembered per connection. */
+    private static final int MAX_PENDING_BLOCK_REQUESTS = 4096;
+    /** A NEW_BLOCK that answers our own request is honoured for this long. */
+    private static final long BLOCK_REQUEST_TTL_MS = 120_000L;
+    /** Identical BLOCK_REQUEST answers are suppressed for this long. */
+    private static final long SERVED_BLOCK_TTL_MS = 5_000L;
+
+    /**
+     * Hashes this connection asked for. A NEW_BLOCK matching one of them is the answer to our own
+     * request and must be processed even while the node is in the sync-old state.
+     */
+    private final Map<Bytes32, Long> pendingBlockRequests = new ConcurrentHashMap<>();
+    /** Recently served block hashes, used to deduplicate repeated BLOCK_REQUEST messages. */
+    private final Map<Bytes32, Long> recentlyServedBlocks = new ConcurrentHashMap<>();
+    /** Per-connection BLOCK_REQUEST rate limit. */
+    private final TokenBucket blockRequestRate = new TokenBucket(256, 128);
 
     public XdagP2pHandler(Channel channel, Kernel kernel) {
         this.channel = channel;
@@ -330,6 +351,23 @@ public class XdagP2pHandler extends SimpleChannelInboundHandler<Message> {
             return ReasonCode.BAD_NETWORK_VERSION;
         }
 
+        // XRC is a hard fork: the peer must execute contracts and agree on the fork identity.
+        if (config.getClientCapabilities().isSupported(Capability.SMART_CONTRACT)) {
+            if (peer.getCapabilities() == null
+                    || !Arrays.asList(peer.getCapabilities()).contains(Capability.SMART_CONTRACT.name())) {
+                log.debug("Rejecting peer {}: it does not advertise the SMART_CONTRACT capability",
+                        peer.getIp());
+                return ReasonCode.BAD_NETWORK_VERSION;
+            }
+            if (!ForkIdentity.matches(peer.getClientId(), config.getXrcSpec().getXrcChainId(),
+                    config.getXrcSpec().getXrcActivationHeight())) {
+                log.debug("Rejecting peer {}: fork identity {} does not match chainId={} height={}",
+                        peer.getIp(), peer.getClientId(), config.getXrcSpec().getXrcChainId(),
+                        config.getXrcSpec().getXrcActivationHeight());
+                return ReasonCode.BAD_NETWORK;
+            }
+        }
+
         return null;
     }
 
@@ -351,11 +389,15 @@ public class XdagP2pHandler extends SimpleChannelInboundHandler<Message> {
      */
     protected void processNewBlock(NewBlockMessage msg) {
         Block block = msg.getBlock();
-        if (syncMgr.isSyncOld()) {
+        boolean answeredRequest = takePendingBlockRequest(block.getHashLow());
+        if (syncMgr.isSyncOld() && !answeredRequest) {
+            // Gossip is not useful while a sync-old window is being downloaded, but the answer to
+            // our own BLOCK_REQUEST must not be dropped: it would stall the missing-parent chain.
             return;
         }
 
-        log.debug("processNewBlock:{} from node {}", block.getHashLow(), channel.getRemoteAddress());
+        log.debug("processNewBlock:{} from node {}{}", block.getHashLow(), channel.getRemoteAddress(),
+                answeredRequest ? " (answer to our request)" : "");
         BlockWrapper bw = new BlockWrapper(block, msg.getTtl() - 1, channel.getRemotePeer(), false);
         syncMgr.validateAndAddNewBlock(bw);
     }
@@ -378,15 +420,30 @@ public class XdagP2pHandler extends SimpleChannelInboundHandler<Message> {
         long endTime = msg.getEndtime();
         long random = msg.getRandom();
 
-        // TODO: paulochen Processing multi-block requests
-        //        // If it's greater than the snapshot point, I can send it.
-        //        if (startTime > 1658318225407L) {
-        //            // TODO: If the request interval is too long, a new thread will be started to send the request; this is to prevent attacks.
+        if (startTime <= 0 || endTime <= startTime
+                || endTime - startTime > io.xdag.config.Constants.REQUEST_BLOCKS_MAX_TIME) {
+            log.debug("Rejecting oversized block range {}..{} from {} (max span {})",
+                    startTime, endTime, channel.getRemoteAddress(),
+                    io.xdag.config.Constants.REQUEST_BLOCKS_MAX_TIME);
+            msgQueue.sendMessage(new BlocksReplyMessage(startTime, endTime, random, chain.getXdagStats()));
+            return;
+        }
         log.debug("Send blocks between {} and {} to node {}",
                 FastDateFormat.getInstance("yyyy-MM-dd HH:mm:ss.SSS").format(XdagTime.xdagTimestampToMs(startTime)),
                 FastDateFormat.getInstance("yyyy-MM-dd HH:mm:ss.SSS").format(XdagTime.xdagTimestampToMs(endTime)),
                 channel.getRemoteAddress());
-        List<Block> blocks = chain.getBlocksByTime(startTime, endTime);
+        List<Block> blocks = new java.util.ArrayList<>(chain.getBlocksByTime(startTime, endTime));
+        // Payload blocks that are still buffered in memory are not part of the block store yet,
+        // but a syncing peer needs them to validate the transactions they carry.
+        for (Block poolBlock : chain.getPoolBlocksByTime(startTime, endTime)) {
+            if (blocks.size() >= MAX_BLOCKS_PER_REPLY) {
+                break;
+            }
+            blocks.add(poolBlock);
+        }
+        if (blocks.size() > MAX_BLOCKS_PER_REPLY) {
+            blocks = blocks.subList(0, MAX_BLOCKS_PER_REPLY);
+        }
         for (Block block : blocks) {
             byte executionState = 0;
             if (chain.isTxBlock(block)) {
@@ -439,11 +496,27 @@ public class XdagP2pHandler extends SimpleChannelInboundHandler<Message> {
     }
 
     protected void processBlockRequest(BlockRequestMessage msg) {
-        Bytes hash = msg.getHash();
-        Block block = chain.getBlockByHash(Bytes32.wrap(hash), true);
+        if (!blockRequestRate.tryAcquire()) {
+            log.debug("Rate-limiting BLOCK_REQUEST from {}", channel.getRemoteAddress());
+            return;
+        }
+        Bytes32 hashLow = Bytes32.wrap(msg.getHash());
+        long now = System.currentTimeMillis();
+        Long served = recentlyServedBlocks.get(hashLow);
+        if (served != null && now - served < SERVED_BLOCK_TTL_MS) {
+            // The peer asked for the same block twice within the deduplication window.
+            return;
+        }
+        if (recentlyServedBlocks.size() >= MAX_PENDING_BLOCK_REQUESTS) {
+            recentlyServedBlocks.entrySet().removeIf(
+                    entry -> now - entry.getValue() >= SERVED_BLOCK_TTL_MS);
+        }
+        recentlyServedBlocks.put(hashLow, now);
+
+        Block block = chain.getBlockByHash(hashLow, true);
         int ttl = config.getNodeSpec().getTTL();
         if (block != null) {
-            log.debug("processBlockRequest: findBlock{}", Bytes32.wrap(hash).toHexString());
+            log.debug("processBlockRequest: findBlock{}", hashLow.toHexString());
             NewBlockMessage message = new NewBlockMessage(block, ttl);
             msgQueue.sendMessage(message);
         }
@@ -489,6 +562,7 @@ public class XdagP2pHandler extends SimpleChannelInboundHandler<Message> {
     }
 
     public long sendGetBlock(MutableBytes32 hash, boolean isOld) {
+        rememberBlockRequest(Bytes32.wrap(hash));
         XdagMessage msg;
         //        log.debug("sendGetBlock:[{}]", Hex.toHexString(hash));
         msg = isOld ? new SyncBlockRequestMessage(hash, kernel.getBlockchain().getXdagStats())
@@ -505,8 +579,50 @@ public class XdagP2pHandler extends SimpleChannelInboundHandler<Message> {
         return msg.getRandom();
     }
 
+    /** Records that this connection is waiting for {@code hashLow}. */
+    private void rememberBlockRequest(Bytes32 hashLow) {
+        long now = System.currentTimeMillis();
+        if (pendingBlockRequests.size() >= MAX_PENDING_BLOCK_REQUESTS) {
+            pendingBlockRequests.entrySet().removeIf(
+                    entry -> now - entry.getValue() >= BLOCK_REQUEST_TTL_MS);
+        }
+        pendingBlockRequests.put(hashLow, now);
+    }
+
+    /** Returns whether {@code hashLow} is a still-relevant answer to one of our requests. */
+    private boolean takePendingBlockRequest(Bytes32 hashLow) {
+        Long requestedAt = pendingBlockRequests.remove(hashLow);
+        return requestedAt != null && System.currentTimeMillis() - requestedAt <= BLOCK_REQUEST_TTL_MS;
+    }
+
     public void sendMessage(Message message) {
         msgQueue.sendMessage(message);
+    }
+
+    /** Simple per-connection token bucket used to rate-limit block requests. */
+    private static final class TokenBucket {
+        private final int capacity;
+        private final double refillPerNano;
+        private double tokens;
+        private long lastRefill;
+
+        private TokenBucket(int capacity, int refillPerSecond) {
+            this.capacity = capacity;
+            this.tokens = capacity;
+            this.refillPerNano = refillPerSecond / 1_000_000_000.0;
+            this.lastRefill = System.nanoTime();
+        }
+
+        private synchronized boolean tryAcquire() {
+            long now = System.nanoTime();
+            tokens = Math.min(capacity, tokens + (now - lastRefill) * refillPerNano);
+            lastRefill = now;
+            if (tokens < 1.0) {
+                return false;
+            }
+            tokens -= 1.0;
+            return true;
+        }
     }
 
     public void updateXdagStats(XdagMessage message) {

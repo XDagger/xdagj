@@ -48,7 +48,10 @@ public class MessageQueue {
     private final Config config;
     //'8192' is a value obtained from testing experience, not a standard value.Looking forward to optimization.
     private final BlockingQueue<Message> queue = new LinkedBlockingQueue<>(8192);
+    /** High-priority messages are also bounded: otherwise a spamming peer could grow them freely. */
+    private static final int MAX_PRIORITIZED = 1024;
     private final Queue<Message> prioritized = new ConcurrentLinkedQueue<>();
+    private long lastQueueFullLog;
     private ChannelHandlerContext ctx;
     private ScheduledFuture<?> timerTask;
 
@@ -88,15 +91,18 @@ public class MessageQueue {
     }
 
     public void sendMessage(Message msg) {
-    //when full message queue, whitelist don't need to disconnect.
+        // This method is called from Netty event loops. It must never block: a full queue means
+        // the peer cannot keep up, and back-pressure on the event loop would stall the channel.
         if (config.getNodeSpec().getNetPrioritizedMessages().contains(msg.getCode())) {
+            if (prioritized.size() >= MAX_PRIORITIZED) {
+                prioritized.poll();
+            }
             prioritized.add(msg);
-        } else {
-            try {
-                //update to BlockingQueue, capacity 8192
-                queue.put(msg);
-            } catch (InterruptedException e) {
-                throw new RuntimeException(e);
+        } else if (!queue.offer(msg)) {
+            long now = System.currentTimeMillis();
+            if (now - lastQueueFullLog > 1000) {
+                lastQueueFullLog = now;
+                log.warn("Outbound message queue is full ({}), dropping {}", queue.size(), msg.getCode());
             }
         }
     }

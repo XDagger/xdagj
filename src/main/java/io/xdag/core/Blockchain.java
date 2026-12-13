@@ -91,6 +91,12 @@ public interface Blockchain {
     // Get blocks within specified time range
     List<Block> getBlocksByTime(long starttime, long endtime);
 
+    /**
+     * Payload blocks buffered in the in-memory pool whose timestamp is inside the range. They are
+     * not persisted yet but must be served to peers that sync the corresponding transactions.
+     */
+    List<Block> getPoolBlocksByTime(long starttime, long endtime);
+
     // Start main chain check thread with given period
     void startCheckMain(long period);
 

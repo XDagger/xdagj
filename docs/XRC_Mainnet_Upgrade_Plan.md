@@ -43,9 +43,12 @@ The following parameters enter the transaction validity/execution path; **any no
 | Base fee change | `12.5%` per block (`1/8`) | Code constant |
 | Min / max base fee | `100` / `10,000,000` native units/gas | Code constants; the floor prevents a zero-fee regime |
 | Base-fee burn | 100% of the base-fee part | Code constant `BURN_BASE_FEE`; only the tip is paid to the miner |
-| Payload gas surcharge | `5,000` gas per payload block | Code constant |
+| Payload gas surcharge | `28,288` gas per payload block | Code constant (`416` bytes × `68` gas/byte) |
 | Per-transaction gas cap | `10,000,000` | Code constant, **not configurable** |
 | Protocol payload cap | `64` blocks (26 KB) | Code constant, **not configurable** |
+| Payload per main block | `256` chunks | Code constant; aggregate over all XRC transactions in one block |
+| Payload per sender and block | `128` chunks | Code constant; one sender cannot fill a block with payload data |
+| Storage deposit | `100,000` native units/byte | Refundable deposit for net new contract code/storage, held by the protocol |
 
 `xrc.maxGasLimit` / `xrc.maxPayloadChunks` are **local policy** (wallet/API limits), and the code
 clamps them to the protocol constants respectively; even if an operator configures them smaller, the
@@ -55,7 +58,17 @@ release configuration should still use `10000000` / `64` uniformly, to make oper
 The gas market state (`baseFee`, per-height `baseFee/<height>` and `gasUsed/<height>`) is consensus
 state stored in the `CONTRACT` database. The block gas usage and next base fee are mixed into the
 state digest at block finish and restored on reorganization. Journals are retained for 256 main
-blocks and receipts for 8,192; nodes should not rely on deeper journal-based rollback.
+blocks, receipts for 8,192 and gas-market/digest records for 1,024; archive nodes can set
+`xrc.archive = true` to keep everything. Nodes should not rely on deeper journal-based rollback.
+
+The wire-protocol version is bumped to **1** (hard-fork boundary). The signed handshake client id
+also carries `+xrc.<chainId>.<activationHeight>`; a v1.0.0 node rejects peers whose version,
+`SMART_CONTRACT` capability or fork identity does not match, so a node cannot silently sync blocks
+it is unable to validate.
+
+Fresh sync does not depend on a single peer staying online for payloads: nodes serve payload
+blocks that are still buffered in the relay pool through their normal `BLOCKS_REPLY` stream, and a
+payload chain whose transaction never reaches the main chain is reclaimed after 512 blocks.
 
 The release must provide **checksummed configuration files** (for example `xdag-mainnet.conf.sha256`)
 and publish them in the upgrade announcement. When a node starts, it is recommended to compare the
