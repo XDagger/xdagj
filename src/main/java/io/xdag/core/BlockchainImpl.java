@@ -178,10 +178,34 @@ public class BlockchainImpl implements Blockchain {
         this.xrcEngine = kernel.getXrcEngine();
         snapshotHeight = kernel.getConfig().getSnapshotSpec().getSnapshotHeight();
 
+        // The snapshot boot flag is persisted in the INDEX database. The configuration must agree
+        // with the persisted state, otherwise the node would silently run on a different chain.
+        if (blockStore.isSnapshotBoot()) {
+            long persistedHeight = blockStore.getSnapshotHeight();
+            if (!kernel.getConfig().getSnapshotSpec().isSnapshotEnabled()) {
+                throw new IllegalStateException("this database was booted from a snapshot but"
+                        + " snapshots are disabled in the configuration; refusing to start");
+            }
+            if (persistedHeight > 0 && persistedHeight != snapshotHeight) {
+                throw new IllegalStateException("this database was booted from the snapshot at height "
+                        + persistedHeight + " but the configuration requests height " + snapshotHeight
+                        + "; refusing to start on an inconsistent database");
+            }
+        }
+
         // Initialize snapshot if enabled
         if (kernel.getConfig().getSnapshotSpec().isSnapshotEnabled()
                 && kernel.getConfig().getSnapshotSpec().getSnapshotHeight() > 0
                 && !blockStore.isSnapshotBoot()) {
+
+            // A pending snapshot boot must come from a complete, matching snapshot package.
+            SnapshotManifest manifest = SnapshotManifest.load(
+                    kernel.getConfig().getNodeSpec().getStoreDir());
+            if (manifest == null) {
+                throw new IllegalStateException("snapshots are enabled and no snapshot is booted yet,"
+                        + " but no snapshot manifest exists under the store directory");
+            }
+            manifest.requireMatches(kernel.getConfig().getSnapshotSpec());
 
             this.xdagStats = new XdagStats();
             this.xdagTopStatus = new XdagTopStatus();
@@ -297,6 +321,11 @@ public class BlockchainImpl implements Blockchain {
     // Try to connect a new block to the chain
     @Override
     public synchronized ImportResult tryToConnect(Block block) {
+        return tryToConnect(block, null);
+    }
+
+    @Override
+    public synchronized ImportResult tryToConnect(Block block, String originPeer) {
 
         // TODO: if current height is snapshot height, we need change logic to process new block
 
@@ -364,7 +393,7 @@ public class BlockchainImpl implements Blockchain {
             // pool until a valid transaction references the chain; never store/relay them free.
             boolean payloadBlock = XrcPayload.isPayloadBlock(block);
             if (payloadBlock) {
-                return acceptPayloadBlock(block);
+                return acceptPayloadBlock(block, originPeer);
             }
 
             // Verify the signatures that do not depend on referenced blocks before a missing
@@ -390,6 +419,9 @@ public class BlockchainImpl implements Blockchain {
                 }
                 XrcEngine.TxValidation validation = xrcEngine.validateTransaction(block);
                 if (validation.isIncomplete()) {
+                    // The transaction references this chain; protect its head from unrelated LRU
+                    // pressure until the missing chunks either arrive or the pin expires.
+                    payloadPool.pin(validation.getMissingRef());
                     result = ImportResult.NO_PARENT;
                     result.setHashlow(MutableBytes32.wrap(validation.getMissingRef().toArray()));
                     result.setErrorInfo("Missing XRC payload block " + validation.getMissingRef().toHexString());
@@ -1973,8 +2005,10 @@ public class BlockchainImpl implements Blockchain {
     /**
      * Buffers a payload block without persisting or relaying it. The block is served to peers that
      * request it by hash, and is promoted once a valid transaction pays for its chain.
+     *
+     * @param originPeer peer that delivered the block, used for the per-peer pool quota
      */
-    private ImportResult acceptPayloadBlock(Block block) {
+    private ImportResult acceptPayloadBlock(Block block, String originPeer) {
         ImportResult result = ImportResult.IN_MEM;
         try {
             XrcPayload.ChunkMeta meta = XrcPayload.readMeta(block);
@@ -1997,9 +2031,16 @@ public class BlockchainImpl implements Blockchain {
             if (payloadPool.contains(block.getHashLow())) {
                 return ImportResult.IN_MEM;
             }
-            payloadPool.put(block);
-            log.debug("Buffered XRC payload block {} ({} of {})", block.getHashLow(),
-                    meta.chunkIndex + 1, meta.chunkCount);
+            if (!payloadPool.put(block, originPeer)) {
+                // The peer is over its quota, or evicting anything else would drop a pinned chain.
+                result = ImportResult.IN_MEM;
+                result.setErrorInfo("XRC payload pool is full for peer " + originPeer);
+                log.debug("Dropped XRC payload block {} from peer {}: pool quota reached",
+                        block.getHashLow(), originPeer);
+                return result;
+            }
+            log.debug("Buffered XRC payload block {} ({} of {}) from {}", block.getHashLow(),
+                    meta.chunkIndex + 1, meta.chunkCount, originPeer == null ? "local" : originPeer);
             return ImportResult.IN_MEM;
         } catch (Throwable t) {
             result = ImportResult.INVALID_BLOCK;
@@ -2023,7 +2064,8 @@ public class BlockchainImpl implements Blockchain {
             if (refs.size() != 1) {
                 return;
             }
-            Bytes32 next = refs.get(0).getAddress();
+            Bytes32 head = refs.get(0).getAddress();
+            Bytes32 next = head;
             for (int i = 0; i < remark.getChunkCount(); i++) {
                 Block payload = payloadPool.remove(next);
                 if (payload == null) {
@@ -2033,15 +2075,21 @@ public class BlockchainImpl implements Blockchain {
                     if (payload == null || !XrcPayload.isPayloadBlock(payload)) {
                         return;
                     }
-                    next = XrcPayload.readNext(payload);
-                    continue;
+                } else {
+                    saveBlock(payload);
                 }
-                saveBlock(payload);
                 next = XrcPayload.readNext(payload);
                 if (i < remark.getChunkCount() - 1 && next == null) {
                     return;
                 }
             }
+            // The transaction paid for this chain. Track it so abandoned chains (never included
+            // in a main block) can be reclaimed after the retention window.
+            if (xrcEngine != null) {
+                xrcEngine.onPayloadChainPromoted(head, txBlock.getHashLow(), remark.getChunkCount(),
+                        xdagStats.nmain);
+            }
+            payloadPool.unpin(head);
         } catch (Throwable t) {
             log.warn("Failed to promote XRC payload chain for {}", txBlock.getHashLow().toHexString(), t);
         }

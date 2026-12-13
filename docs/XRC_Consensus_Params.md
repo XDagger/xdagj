@@ -19,6 +19,8 @@ tx.maxGasLimit=10000000
 payload.maxChunks=64
 payload.chunkBytes=416
 payload.maxEnvelopeBytes=26624
+payload.maxChunksPerBlock=256
+payload.maxChunksPerAddress=128
 baseFee.initial=200
 baseFee.min=100
 baseFee.max=10000000
@@ -27,12 +29,13 @@ fee.burnBaseFee=true
 gasPrice.max=1000000000
 fee.payloadGasPerByte=68
 fee.payloadBlockGas=28288
+storage.depositPerByte=100000
 ```
 
 SHA-256 of the manifest text above (UTF-8, newline terminated):
 
 ```
-a0222f459ad81a743333df5efec8ebd484773bd987fd739fbf75a4f159f990d4
+dbe2744f0ba215656de863a0d2b3d20b8d3f711fdfe6544e5afc55adacd51fc1
 ```
 
 ## Meaning of the values
@@ -45,11 +48,18 @@ a0222f459ad81a743333df5efec8ebd484773bd987fd739fbf75a4f159f990d4
 | Block gas target | 15,000,000 | Base fee is unchanged at this usage |
 | Transaction gas cap | 10,000,000 | Maximum `gasLimit` in an XRC envelope |
 | Payload cap | 64 blocks / 41,600 bytes | 416 bytes per payload block; 26,624-byte serialized envelope |
+| Payload per block | 256 chunks | Aggregate payload chunks included by one main block |
+| Payload per address | 128 chunks | Payload chunks one sender may include in a single main block |
+| Storage deposit | 100,000 native units/byte | Refundable deposit for net new contract code or storage, held by the protocol |
 | Initial base fee | 200 native units/gas | 1 XDAG = 2^32 native units |
 | Base-fee bounds | min 100, max 10,000,000 | Per-block change denominator is 8 (12.5%) |
 | Base-fee burn | enabled | The base-fee part of every gas payment is burned |
 | Gas-price cap | 1,000,000,000 | Upper bound of a user bid |
 | Payload gas | 68 gas/byte, 28,288 gas/block | Storage and propagation surcharge |
+
+Retention of receipts (8,192 blocks), journals (256 blocks), gas-market records (1,024 blocks)
+and state digests (1,024 blocks) is a local storage policy, not a consensus rule; archive mode
+(`xrc.archive = true`) disables all pruning.
 
 ## Enforcement
 

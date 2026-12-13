@@ -40,6 +40,12 @@ public interface Blockchain {
     // Try to connect a new block to the blockchain
     ImportResult tryToConnect(Block block);
 
+    /**
+     * Connects a block that was delivered by {@code originPeer}. The peer identity is used to
+     * apply per-peer quotas to buffered XRC payloads; it does not influence consensus.
+     */
+    ImportResult tryToConnect(Block block, String originPeer);
+
     // Create a new block with given parameters
     Block createNewBlock(
             Map<Address, ECKeyPair> pairs,

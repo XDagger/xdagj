@@ -75,6 +75,8 @@ public final class ConsensusParams {
                 "payload.maxChunks=" + MAX_PAYLOAD_CHUNKS,
                 "payload.chunkBytes=" + XrcConstants.CHUNK_BYTES,
                 "payload.maxEnvelopeBytes=" + XrcConstants.MAX_ENVELOPE_BYTES,
+                "payload.maxChunksPerBlock=" + XrcConstants.MAX_PAYLOAD_CHUNKS_PER_BLOCK,
+                "payload.maxChunksPerAddress=" + XrcConstants.MAX_PAYLOAD_CHUNKS_PER_ADDRESS,
                 "baseFee.initial=" + XrcConstants.INITIAL_BASE_FEE,
                 "baseFee.min=" + XrcConstants.MIN_BASE_FEE,
                 "baseFee.max=" + XrcConstants.MAX_BASE_FEE,
@@ -82,7 +84,8 @@ public final class ConsensusParams {
                 "fee.burnBaseFee=" + XrcConstants.BURN_BASE_FEE,
                 "gasPrice.max=" + XrcConstants.MAX_GAS_PRICE,
                 "fee.payloadGasPerByte=" + XrcConstants.PAYLOAD_GAS_PER_BYTE,
-                "fee.payloadBlockGas=" + XrcConstants.PAYLOAD_BLOCK_GAS);
+                "fee.payloadBlockGas=" + XrcConstants.PAYLOAD_BLOCK_GAS,
+                "storage.depositPerByte=" + XrcConstants.STORAGE_DEPOSIT_PER_BYTE);
     }
 
     /** Canonical manifest text (one {@code key=value} line per parameter, newline terminated). */

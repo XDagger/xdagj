@@ -155,6 +155,11 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
     protected long xrcMaxGasLimit = 10_000_000L;
     protected int xrcMaxPayloadChunks = 64;
     protected long xrcAbortHeight = -1;
+    /**
+     * Keep the full XRC history instead of pruning receipts, journals, gas records and digests.
+     * Local storage policy only.
+     */
+    protected boolean xrcArchiveMode = false;
 
     protected AbstractConfig(String rootDir, String configName, Network network, short networkVersion) {
         this.rootDir = rootDir;
@@ -290,6 +295,7 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
         xrcMaxGasLimit = config.hasPath("xrc.maxGasLimit") ? config.getLong("xrc.maxGasLimit") : 10_000_000L;
         xrcMaxPayloadChunks = config.hasPath("xrc.maxPayloadChunks") ? config.getInt("xrc.maxPayloadChunks") : 64;
         xrcAbortHeight = config.hasPath("xrc.abortHeight") ? config.getLong("xrc.abortHeight") : -1L;
+        xrcArchiveMode = config.hasPath("xrc.archive") && config.getBoolean("xrc.archive");
 
         ConsensusParams.validateXrc(network, xrcEnabled, xrcActivationHeight, xrcChainId,
                 xrcMaxGasLimit, xrcMaxPayloadChunks);

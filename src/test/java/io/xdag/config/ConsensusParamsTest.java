@@ -34,7 +34,7 @@ public class ConsensusParamsTest {
 
     /** Frozen checksum of the published consensus-params manifest. */
     private static final String MANIFEST_SHA256 =
-            "a0222f459ad81a743333df5efec8ebd484773bd987fd739fbf75a4f159f990d4";
+            "dbe2744f0ba215656de863a0d2b3d20b8d3f711fdfe6544e5afc55adacd51fc1";
 
     @Test
     public void manifestChecksumIsFrozen() {
@@ -51,8 +51,11 @@ public class ConsensusParamsTest {
         assertTrue(manifest.contains("tx.maxGasLimit=10000000"));
         assertTrue(manifest.contains("payload.maxChunks=64"));
         assertTrue(manifest.contains("payload.maxEnvelopeBytes=26624"));
+        assertTrue(manifest.contains("payload.maxChunksPerBlock=256"));
+        assertTrue(manifest.contains("payload.maxChunksPerAddress=128"));
         assertTrue(manifest.contains("baseFee.initial=200"));
         assertTrue(manifest.contains("fee.burnBaseFee=true"));
+        assertTrue(manifest.contains("storage.depositPerByte=100000"));
     }
 
     @Test

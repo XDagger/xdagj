@@ -31,6 +31,7 @@ import io.xdag.core.Block;
 import io.xdag.core.Blockchain;
 import io.xdag.core.XAmount;
 import io.xdag.db.AddressStore;
+import io.xdag.db.SnapshotManifest;
 import io.xdag.db.rocksdb.DatabaseName;
 import io.xdag.db.rocksdb.KVSource;
 import io.xdag.evm.DataWord;
@@ -85,6 +86,7 @@ public class XrcEngine {
     private final io.xdag.db.BlockStore blockStore;
     private final XrcContractStore contractStore;
     private final XrcLedger ledger;
+    private final XrcPayloadLifecycle payloadLifecycle;
     private final XrcGasMarket gasMarket;
     private final XrcGasSpec evmSpec = new XrcGasSpec();
 
@@ -115,10 +117,12 @@ public class XrcEngine {
         this.maxPayloadChunks = xrcSpec == null
                 ? XrcConstants.MAX_PAYLOAD_CHUNKS
                 : Math.min(xrcSpec.getXrcMaxPayloadChunks(), XrcConstants.MAX_PAYLOAD_CHUNKS);
+        SnapshotManifest snapshot = prepareSnapshotState(kernel);
         KVSource<byte[], byte[]> db = kernel.getDbFactory().getDB(DatabaseName.CONTRACT);
         this.contractStore = new XrcContractStore(db);
         this.contractStore.init();
         this.ledger = new XrcLedger(addressStore);
+        this.payloadLifecycle = new XrcPayloadLifecycle(contractStore);
         this.gasMarket = new XrcGasMarket(contractStore, getActivationHeight());
         long recoveredGasHeight = this.gasMarket.initialize();
         if (recoveredGasHeight > 0) {
@@ -133,6 +137,7 @@ public class XrcEngine {
             }
         }
         recoverPendingJournals();
+        validateSnapshotState(snapshot);
         validateSnapshotCompatibility();
         if (stateCorrupted || contractStore.getMeta(XrcContractStore.META_STATE_CORRUPTED) != null) {
             stateCorrupted = true;
@@ -158,6 +163,77 @@ public class XrcEngine {
         } else {
             log.error("{}{}; contract state requires a resync", reason,
                     error.getMessage() == null ? "" : ": " + error.getMessage(), error);
+        }
+    }
+
+    /**
+     * Installs the contract database of an installed snapshot on the first boot after the
+     * snapshot was placed under the store directory. Must run before the CONTRACT database is
+     * opened by the engine.
+     *
+     * @return the installed snapshot manifest, or {@code null} when no snapshot is installed
+     */
+    private SnapshotManifest prepareSnapshotState(Kernel kernel) {
+        if (kernel.getConfig().getSnapshotSpec() == null
+                || !kernel.getConfig().getSnapshotSpec().isSnapshotEnabled()) {
+            // A node that does not boot from a snapshot ignores any leftover snapshot directory.
+            return null;
+        }
+        String storeDir = kernel.getConfig().getNodeSpec().getStoreDir();
+        SnapshotManifest snapshot = SnapshotManifest.load(storeDir);
+        if (snapshot == null) {
+            return null;
+        }
+        snapshot.requireMatches(kernel.getConfig().getSnapshotSpec());
+        boolean pendingBoot = kernel.getBlockStore() == null || !kernel.getBlockStore().isSnapshotBoot();
+        if (pendingBoot) {
+            long activation = getActivationHeight();
+            if (activation >= 0 && snapshot.getHeight() >= activation) {
+                SnapshotManifest.installContractDatabase(storeDir);
+            } else {
+                // XRC was not active at the snapshot height, so no contract state may exist yet.
+                try {
+                    SnapshotManifest.deleteRecursively(
+                            java.nio.file.Paths.get(storeDir, DatabaseName.CONTRACT.toString()));
+                } catch (java.io.IOException e) {
+                    throw new IllegalStateException("failed to reset the CONTRACT database before the"
+                            + " snapshot boot", e);
+                }
+            }
+        }
+        return snapshot;
+    }
+
+    /**
+     * Refuses to run with contract state that does not correspond to the snapshot height. A stale
+     * or partially copied CONTRACT database would otherwise be extended silently.
+     */
+    private void validateSnapshotState(SnapshotManifest snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        long last = getLastAppliedHeight();
+        long activation = getActivationHeight();
+        boolean booted = kernel.getBlockStore() != null && kernel.getBlockStore().isSnapshotBoot();
+        if (activation >= 0 && snapshot.getHeight() >= activation) {
+            if (snapshot.getXrcLastAppliedHeight() != snapshot.getHeight()) {
+                throw new IllegalStateException("snapshot CONTRACT state is at height "
+                        + snapshot.getXrcLastAppliedHeight() + " but the snapshot is at height "
+                        + snapshot.getHeight() + "; the snapshot is stale or partial");
+            }
+            if (!booted && last != snapshot.getHeight()) {
+                throw new IllegalStateException("snapshot CONTRACT state is at height " + last
+                        + " but the snapshot is at height " + snapshot.getHeight()
+                        + "; refusing to start on stale or partial state");
+            }
+            if (booted && last < snapshot.getHeight()) {
+                throw new IllegalStateException("contract state height " + last
+                        + " is behind the snapshot height " + snapshot.getHeight()
+                        + "; refusing to start with an inconsistent database");
+            }
+        } else if (!booted && last != -1) {
+            throw new IllegalStateException("snapshot was taken before XRC activation but the"
+                    + " CONTRACT database already contains state at height " + last);
         }
     }
 
@@ -501,6 +577,7 @@ public class XrcEngine {
         contractStore.putMeta(XrcContractStore.META_LAST_HEIGHT, longToBytes(height));
         appendGasDigest(height);
         prune(height);
+        payloadLifecycle.sweep(blockStore, height);
         log.debug("XRC block {} gasUsed={}, nextBaseFee={}", height, gasUsed, nextBaseFee);
     }
 
@@ -587,7 +664,16 @@ public class XrcEngine {
             return null;
         }
         try {
-            return execute(txBlock, mainBlock, remark, context);
+            XrcExecutionResult result = execute(txBlock, mainBlock, remark, context);
+            if (result != null) {
+                // The transaction is part of a main block now, so its payload chain is permanent
+                // chain data and must never be garbage collected.
+                List<io.xdag.core.Address> refs = XrcPayload.collectPayloadRefs(txBlock);
+                if (refs.size() == 1) {
+                    payloadLifecycle.markApplied(refs.get(0).getAddress());
+                }
+            }
+            return result;
         } catch (Throwable t) {
             markCorrupted("XRC execution failed for tx " + txBlock.getHashLow().toHexString(), t);
             return XrcExecutionResult.failed("internal error: " + t.getMessage(), null);
@@ -644,6 +730,12 @@ public class XrcEngine {
                             "block gas limit exceeded: used " + context.getGasUsed() + " of "
                                     + context.getGasLimit());
                 }
+                if (!context.canFitPayload(envelope.getSender(), remark.getChunkCount())) {
+                    return failLate(envelope, txHash, blockHash, height, true,
+                            "block payload limit exceeded: used " + context.getPayloadChunksUsed()
+                                    + " of " + XrcConstants.MAX_PAYLOAD_CHUNKS_PER_BLOCK
+                                    + " chunks");
+                }
             }
         } catch (Throwable t) {
             return failEarly(txHash, blockHash, height, remark, sender20.toArray(), t.getMessage());
@@ -697,6 +789,7 @@ public class XrcEngine {
         if (persist && context != null) {
             try {
                 context.addGasUsed(gasUsed);
+                context.addPayloadChunks(envelope.getSender(), chunkCount);
             } catch (IllegalStateException e) {
                 return failLate(envelope, txHash, blockHash, height, persist, e.getMessage());
             }
@@ -740,8 +833,9 @@ public class XrcEngine {
                     if (minerFee > 0) {
                         repository.addBalance(coinbase, BigInteger.valueOf(minerFee));
                     }
+                    long storageDeposit = chargeStorageDeposit(envelope.getSender(), repository);
                     persistTransaction(txHash, blockHash, height, repository, receipt,
-                            context == null ? gasUsed : context.getGasUsed());
+                            context == null ? gasUsed : context.getGasUsed(), storageDeposit);
                 } catch (Throwable t) {
                     log.error("Failed to persist XRC state for tx {}", Bytes32.wrap(txHash).toHexString(), t);
                     storeReceipt(receipt);
@@ -773,7 +867,7 @@ public class XrcEngine {
         if (minerFee > 0 && !isZeroAddress(coinbase)) {
             settlement.addBalance(coinbase, BigInteger.valueOf(minerFee));
         }
-        persistTransaction(txHash, blockHash, height, settlement, receipt, gasUsed);
+        persistTransaction(txHash, blockHash, height, settlement, receipt, gasUsed, 0L);
     }
 
     private XrcExecutionResult failEarly(byte[] txHash, byte[] blockHash, long height, XrcRemark remark,
@@ -841,8 +935,78 @@ public class XrcEngine {
     // persistence
     // ------------------------------------------------------------------
 
+    /**
+     * Charges the refundable storage deposit for the net state growth of a transaction and credits
+     * refunds for freed slots or code. Deposits are paid by the transaction sender and are capped
+     * by the balance that remains after the gas payment, so this can never make a valid
+     * transaction fail after execution.
+     *
+     * @return the change of the protocol deposit pool (positive: paid in, negative: refunded)
+     */
+    private long chargeStorageDeposit(Bytes sender, XrcRepository repository) {
+        long netBytes = 0;
+        for (Map.Entry<Bytes, DataWord> entry : repository.getStorage().entrySet()) {
+            byte[] old = contractStore.get(entry.getKey().toArray());
+            boolean existed = old != null && !allZero(old);
+            boolean present = entry.getValue() != null && !entry.getValue().isZero();
+            if (!existed && present) {
+                netBytes += 32;
+            } else if (existed && !present) {
+                netBytes -= 32;
+            }
+        }
+        for (Map.Entry<Bytes, XrcAccount> entry : repository.getAccounts().entrySet()) {
+            XrcAccount old = contractStore.getAccount(entry.getKey());
+            int oldLength = old == null ? 0 : old.getCode().length;
+            int newLength = entry.getValue() == null ? 0 : entry.getValue().getCode().length;
+            netBytes += newLength - oldLength;
+        }
+        if (netBytes == 0) {
+            return 0;
+        }
+        if (netBytes > 0) {
+            long requested = safeDeposit(netBytes);
+            BigInteger available = repository.getBalance(sender);
+            long paid = available.min(BigInteger.valueOf(requested)).longValue();
+            if (paid <= 0) {
+                return 0;
+            }
+            repository.addBalance(sender, BigInteger.valueOf(-paid));
+            return paid;
+        }
+        long refund = Math.min(safeDeposit(-netBytes), getStorageDepositPool());
+        if (refund <= 0) {
+            return 0;
+        }
+        repository.addBalance(sender, BigInteger.valueOf(refund));
+        return -refund;
+    }
+
+    private static long safeDeposit(long bytes) {
+        try {
+            return Math.multiplyExact(bytes, XrcConstants.STORAGE_DEPOSIT_PER_BYTE);
+        } catch (ArithmeticException e) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    /** Native units currently held as refundable storage deposits. */
+    public long getStorageDepositPool() {
+        byte[] raw = contractStore.getMeta(XrcContractStore.META_STORAGE_DEPOSIT_POOL);
+        return raw == null ? 0L : Bytes.wrap(raw).toLong();
+    }
+
+    private static boolean allZero(byte[] value) {
+        for (byte b : value) {
+            if (b != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private void persistTransaction(byte[] txHash, byte[] blockHash, long height, XrcRepository repository,
-                                    XrcReceipt receipt, long blockGasUsed) {
+                                    XrcReceipt receipt, long blockGasUsed, long depositPoolDelta) {
         Map<byte[], byte[]> puts = new LinkedHashMap<>();
         List<byte[]> deletes = new ArrayList<>();
         List<XrcJournal.Entry> journal = new ArrayList<>();
@@ -909,6 +1073,16 @@ public class XrcEngine {
                     : addressStore.getBalanceRaw(address.toArray()).toBytes().toArray();
             journal.add(XrcJournal.Entry.balance(address.toArray(), oldRaw));
             balanceUpdates.put(address, newBalance);
+        }
+
+        // 4. storage deposit pool: deposits are held by the protocol, refunds are paid from it
+        if (depositPoolDelta != 0) {
+            byte[] poolKey = XrcContractStore.metaKey(XrcContractStore.META_STORAGE_DEPOSIT_POOL);
+            byte[] oldPool = contractStore.get(poolKey);
+            long pool = oldPool == null ? 0L : Bytes.wrap(oldPool).toLong();
+            long updated = Math.max(0L, pool + depositPoolDelta);
+            journal.add(XrcJournal.Entry.state(poolKey, oldPool));
+            puts.put(poolKey, longToBytes(updated));
         }
 
         byte[] oldDigest = getStateDigest().toArray();
@@ -1070,7 +1244,37 @@ public class XrcEngine {
      * queryable for {@link XrcConstants#RECEIPT_RETENTION_BLOCKS} main blocks; undo journals are
      * kept for the reorg window {@link XrcConstants#JOURNAL_RETENTION_BLOCKS}.
      */
+    /**
+     * Records that {@code txHash} paid for the payload chain at {@code head}. Called when the
+     * payload blocks are promoted from the memory pool into the block store.
+     */
+    public void onPayloadChainPromoted(org.apache.tuweni.bytes.Bytes32 head,
+                                       org.apache.tuweni.bytes.Bytes32 txHash,
+                                       int chunkCount, long height) {
+        payloadLifecycle.retain(head, txHash, chunkCount, height);
+    }
+
+    /**
+     * Number of payload chains promoted but not yet applied by a main block.
+     */
+    public int trackedPayloadChains() {
+        return payloadLifecycle.trackedChains();
+    }
+
+    /**
+     * Reclaims payload chains whose transaction never reached the main chain. Runs after a main
+     * block finished so that the work is bounded by the number of pending chains.
+     */
+    public int sweepPayloadChains(long height) {
+        return payloadLifecycle.sweep(blockStore, height);
+    }
+
     private void prune(long finishedHeight) {
+        if (xrcSpec != null && xrcSpec.isXrcArchiveMode()) {
+            return;
+        }
+        gasMarket.pruneBefore(finishedHeight);
+        pruneGasDigests(finishedHeight);
         long journalHeight = finishedHeight - XrcConstants.JOURNAL_RETENTION_BLOCKS;
         if (journalHeight > 0) {
             for (org.apache.commons.lang3.tuple.Pair<byte[], byte[]> row
@@ -1085,6 +1289,29 @@ public class XrcEngine {
                     : contractStore.prefix(XrcContractStore.receiptHeightPrefix(receiptHeight))) {
                 contractStore.delete(XrcContractStore.receiptKey(Bytes.wrap(row.getValue())));
                 contractStore.delete(row.getKey());
+            }
+        }
+    }
+
+    /**
+     * Deletes state digests that are older than the retention window. They are only needed to
+     * recover a crash and to unwind a reorg, both bounded by the journal window.
+     */
+    private void pruneGasDigests(long finishedHeight) {
+        long cutoff = finishedHeight - XrcConstants.GAS_DIGEST_RETENTION_BLOCKS;
+        if (cutoff <= 0) {
+            return;
+        }
+        byte[] prefix = XrcContractStore.metaPrefix("gasDigest/");
+        for (org.apache.commons.lang3.tuple.Pair<byte[], byte[]> row : contractStore.prefix(prefix)) {
+            String name = new String(row.getKey(), java.nio.charset.StandardCharsets.UTF_8).substring(1);
+            try {
+                long height = Long.parseLong(name.substring("gasDigest/".length()));
+                if (height < cutoff) {
+                    contractStore.delete(row.getKey());
+                }
+            } catch (RuntimeException ignored) {
+                // Not a digest record; leave it alone.
             }
         }
     }

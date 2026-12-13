@@ -18,6 +18,8 @@ tx.maxGasLimit=10000000
 payload.maxChunks=64
 payload.chunkBytes=416
 payload.maxEnvelopeBytes=26624
+payload.maxChunksPerBlock=256
+payload.maxChunksPerAddress=128
 baseFee.initial=200
 baseFee.min=100
 baseFee.max=10000000
@@ -26,12 +28,13 @@ fee.burnBaseFee=true
 gasPrice.max=1000000000
 fee.payloadGasPerByte=68
 fee.payloadBlockGas=28288
+storage.depositPerByte=100000
 ```
 
 上述清单文本（UTF-8、以换行结尾）的 SHA-256：
 
 ```
-a0222f459ad81a743333df5efec8ebd484773bd987fd739fbf75a4f159f990d4
+dbe2744f0ba215656de863a0d2b3d20b8d3f711fdfe6544e5afc55adacd51fc1
 ```
 
 ## 参数含义
@@ -49,6 +52,12 @@ a0222f459ad81a743333df5efec8ebd484773bd987fd739fbf75a4f159f990d4
 | base fee 销毁 | 开启 | 每笔 gas 费中的 base fee 部分被销毁 |
 | gas 价格上限 | 1,000,000,000 | 用户出价上限 |
 | payload gas | 68 gas/字节，28,288 gas/区块 | 存储与传播附加费 |
+| 单块 payload 上限 | 256 个分块 | 一个主块内所有 XRC 交易携带的 payload 分块总数 |
+| 单地址 payload 上限 | 128 个分块 | 单个发送者在同一主块内的 payload 分块上限 |
+| 存储押金 | 100,000 原生单位/字节 | 新增合约代码或存储槽的可退还押金，由协议持有 |
+
+回执（8,192 块）、undo journal（256 块）、gas 市场记录（1,024 块）和状态摘要（1,024 块）的保留
+期限属于本地存储策略，不是共识规则；归档模式（`xrc.archive = true`）会关闭所有裁剪。
 
 ## 强制执行
 

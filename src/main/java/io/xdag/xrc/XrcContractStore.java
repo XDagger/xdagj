@@ -48,6 +48,9 @@ public class XrcContractStore {
     public static final byte[] META_REVERTED_TX = "revertedTx".getBytes(StandardCharsets.UTF_8);
     /** Written when contract state can no longer be trusted; a restart must be refused. */
     public static final byte[] META_STATE_CORRUPTED = "stateCorrupted".getBytes(StandardCharsets.UTF_8);
+    /** Native units held as refundable storage deposits. */
+    public static final byte[] META_STORAGE_DEPOSIT_POOL =
+            "storageDepositPool".getBytes(StandardCharsets.UTF_8);
 
     private final KVSource<byte[], byte[]> db;
 
@@ -115,6 +118,14 @@ public class XrcContractStore {
         return Bytes.concatenate(Bytes.of(XrcConstants.STATE_STORAGE), address20, key32).toArray();
     }
 
+    public static byte[] payloadRefKey(Bytes head32) {
+        return Bytes.concatenate(Bytes.of(XrcConstants.STATE_PAYLOAD_REF), head32).toArray();
+    }
+
+    public static byte[] payloadRefPrefix() {
+        return new byte[] {XrcConstants.STATE_PAYLOAD_REF};
+    }
+
     public static byte[] receiptKey(Bytes txHash32) {
         return Bytes.concatenate(Bytes.of(XrcConstants.STATE_RECEIPT), txHash32).toArray();
     }
@@ -150,6 +161,12 @@ public class XrcContractStore {
             value >>>= 8;
         }
         return out;
+    }
+
+    /** Prefix of all metadata keys whose name starts with {@code prefix}. */
+    public static byte[] metaPrefix(String prefix) {
+        return Bytes.concatenate(Bytes.of(XrcConstants.STATE_META),
+                Bytes.wrap(prefix.getBytes(StandardCharsets.UTF_8))).toArray();
     }
 
     public static byte[] metaKey(byte[] name) {

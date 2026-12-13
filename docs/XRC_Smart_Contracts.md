@@ -296,7 +296,8 @@ contractAddress20 = keccak256(rlp([sender20, txNonce]))[12:]
 | `0x04` | `txHash32` | undo journal (pre-image of every modified key + balance pre-image + old and new state digest) |
 | `0x06` | `height + txHash32` | journal height index, used to prune beyond the 256-block reorg window |
 | `0x07` | `height + txHash32` | receipt height index, used to prune receipts after 8,192 main blocks |
-| `0x05` | name | metadata such as `stateDigest` / `lastHeight` / `currentBaseFee` / `baseFee/<height>` / `gasUsed/<height>` |
+| `0x05` | name | metadata such as `stateDigest` / `lastHeight` / `currentBaseFee` / `baseFee/<height>` / `gasUsed/<height>` / `gasDigest/<height>` / `storageDepositPool` |
+| `0x08` | `head32` | promoted payload chain: transaction hash, chunk count, registration height and reference count (removed once applied) |
 
 Contract balances are not in this database: all balances are read and written through `AddressStore` in
 **raw native units** (`getBalanceRaw` / `setBalanceRaw`), sharing the same balances as the XDAG ledger.
@@ -355,12 +356,30 @@ Before a transaction can enter the chain, the node checks:
 5. sender balance >= `value + gasLimit * gasPrice`, and `gasPrice >= baseFee` at execution.
 
 Payload blocks are not written to the block store at admission; they stay in the bounded payload
-pool and are persisted only when the transaction is applied by a main block.
+pool and are persisted only when the transaction is applied by a main block. The pool is bounded
+in blocks and bytes, gives every peer a quota, and pins chains referenced by a transaction the
+node already knows for 60 seconds. One main block may include at most 256 payload chunks and a
+single sender at most 128 chunks. Promoted chains are tracked until their transaction is applied;
+a chain whose transaction block is no longer available is reclaimed together with its payload
+blocks after 512 blocks, while a chain whose transaction is still stored stops being tracked but
+keeps its data.
 
 If contract state can no longer be trusted (a missing undo journal or gas digest, an unrecoverable
 journal, or a failed rollback), the engine writes a persistent `stateCorrupted` marker, rejects
 block import, stops block production, disables the XRC RPC methods, and refuses to start again
 until the node is resynced from a clean snapshot.
+
+### 8.5 State growth, storage deposits and archive mode
+
+Contract state is paid for when it is created: a transaction is charged a refundable deposit of
+`100,000` native units per net new byte of code or storage (32 bytes per new slot), and the same
+amount is refunded when a slot is cleared or code shrinks. Deposits are held by the protocol under
+the `storageDepositPool` metadata key. The charge is capped by the balance that remains after the
+gas payment, so it can never make an already executed transaction fail.
+
+Retention on a non-archive node: receipts for 8,192 main blocks, undo journals for the 256-block
+reorg window, gas-market records and state digests for 1,024 blocks. `xrc.archive = true` disables
+all pruning for archive and explorer nodes.
 
 ## 9. Activation and compatibility
 
@@ -373,6 +392,7 @@ xrc.chainId = 22596
 xrc.maxGasLimit = 10000000
 xrc.maxPayloadChunks = 64
 xrc.abortHeight = -1             # testnet emergency brake only
+xrc.archive = false              # keep all history (archive/explorer nodes)
 ```
 
 The protocol hard caps are code constants: a per-transaction gas cap of `10,000,000`, an aggregate
@@ -390,6 +410,12 @@ these two values cannot cause a consensus divergence.
   height. This is an **intentional hard fork boundary**: all miners/nodes must upgrade before the
   activation height, otherwise they stop on the old chain. See
   [XRC_Mainnet_Upgrade_Plan](XRC_Mainnet_Upgrade_Plan.md).
+- Snapshot boot: a snapshot package contains the `BLOCKS`, `ADDRESS` and `CONTRACT` directories
+  plus a `manifest.properties` written last. Startup refuses a partial snapshot (no manifest), a
+  snapshot whose height differs from the configured snapshot height, and a `CONTRACT` database
+  whose `lastHeight` differs from the snapshot height. The snapshot height is persisted in the
+  INDEX database, so later starts are checked against persisted state, not only against the
+  configuration.
 - Network capability negotiation: nodes with XRC enabled additionally advertise the `SMART_CONTRACT`
   capability during the handshake, which makes it easy for monitoring and operations to identify nodes
   that have not been upgraded.

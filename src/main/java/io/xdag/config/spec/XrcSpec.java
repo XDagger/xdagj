@@ -64,4 +64,11 @@ public interface XrcSpec {
      * only; it must not be used after a mainnet activation without a network wide decision.
      */
     long getXrcAbortHeight();
+
+    /**
+     * When enabled, historical contract receipts, journals, gas-market records and state digests
+     * are kept forever (archive node). Archive mode is a local storage policy; it does not change
+     * consensus.
+     */
+    boolean isXrcArchiveMode();
 }

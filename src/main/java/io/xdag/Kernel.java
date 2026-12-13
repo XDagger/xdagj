@@ -195,11 +195,13 @@ public class Kernel {
         if (config.getSnapshotSpec().isSnapshotJ()) {
             randomx.randomXLoadingSnapshotJ();
             blockStore.setSnapshotBoot();
+            blockStore.saveSnapshotHeight(config.getSnapshotSpec().getSnapshotHeight());
         } else {
             if (config.getSnapshotSpec().isSnapshotEnabled() && !blockStore.isSnapshotBoot()) {
                 System.out.println("pre seed:" + Bytes.wrap(blockchain.getPreSeed()).toHexString());
                 randomx.randomXLoadingSnapshot(blockchain.getPreSeed(), 0);
                 blockStore.setSnapshotBoot();
+                blockStore.saveSnapshotHeight(config.getSnapshotSpec().getSnapshotHeight());
             } else if (config.getSnapshotSpec().isSnapshotEnabled() && blockStore.isSnapshotBoot()) {
                 System.out.println("pre seed:" + Bytes.wrap(blockchain.getPreSeed()).toHexString());
                 randomx.randomXLoadingForkTimeSnapshot(blockchain.getPreSeed(), 0);

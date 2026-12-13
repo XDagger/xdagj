@@ -322,10 +322,23 @@ EVM 规格固定为 **Byzantium + Constantinople 扩展**（`CREATE2`、`SHL/SHR
 5. 发送方余额 >= `value + gasLimit * gasPrice`，执行时 `gasPrice >= baseFee`。
 
 准入阶段不会把 payload 区块写入区块库；它们只进入有界 payload 池，直到交易被主块应用时才持久化。
+该池同时限制区块数与字节数，为每个对等节点设置配额，并对已知交易引用的 payload 链固定 60 秒。
+一个主块最多包含 256 个 payload 分块，单个发送者最多 128 个。已提升的 payload 链会一直跟踪到
+交易被主块应用；若交易区块已不存在，则在 512 个区块后连同其 payload 区块一起回收；若交易区块
+仍在，则停止跟踪但保留其数据。
 
 当合约状态不再可信（undo journal 或 gas digest 缺失、journal 无法恢复、回滚失败）时，引擎会写入
 持久化的 `stateCorrupted` 标记，拒绝区块导入、停止出块、禁用 XRC RPC，并在节点从干净快照重新同步
 之前拒绝再次启动。
+
+### 8.5 状态增长、存储押金与归档模式
+
+合约状态在创建时付费：交易按新增代码或存储的净字节数支付可退还押金，每字节 `100,000` 原生单位
+（每个新存储槽 32 字节）；槽被清零或代码缩小时退还相同金额。押金由协议持有，记录在
+`storageDepositPool` 元数据键下。扣费上限为支付 gas 后剩余的余额，因此不会让已执行的交易失败。
+
+非归档节点的保留策略：回执保留 8,192 个主块，undo journal 保留 256 块重组窗口，gas 市场记录与
+状态摘要各保留 1,024 块。`xrc.archive = true` 会关闭所有裁剪，适用于归档/浏览器节点。
 
 ## 9. 激活与兼容性
 
@@ -338,6 +351,7 @@ xrc.chainId = 22596
 xrc.maxGasLimit = 10000000
 xrc.maxPayloadChunks = 64
 xrc.abortHeight = -1             # 仅测试网应急刹车
+xrc.archive = false              # 保留全部历史（归档/浏览器节点）
 ```
 
 协议硬上限是代码常量：单笔 gas 上限 `10,000,000`，主块聚合 gas 上限 `30,000,000`，payload 链最多
@@ -349,6 +363,10 @@ xrc.abortHeight = -1             # 仅测试网应急刹车
 - 旧节点（无 XRC）无法校验 payload 区块（它们没有针对“无签名区块”的防御性处理），会在激活高度后
   拒绝包含 XRC 交易的主块。这是**有意的硬分叉边界**：所有矿工/节点必须在激活高度前升级，
   否则会停在旧链上。详见 [XRC_Mainnet_Upgrade_Plan](XRC_Mainnet_Upgrade_Plan_zh.md)。
+- 快照启动：快照包包含 `BLOCKS`、`ADDRESS`、`CONTRACT` 三个目录，以及最后写入的
+  `manifest.properties`。启动时拒绝不完整快照（缺少清单）、高度与配置不一致的快照，以及
+  `lastHeight` 与快照高度不一致的 `CONTRACT` 数据库。快照高度会持久化到 INDEX 数据库，之后
+  的启动会与持久化状态比对，而不只依赖配置。
 - 网络能力协商：启用 XRC 的节点在握手时额外声明 `SMART_CONTRACT` capability，便于监控与运维
   识别未升级节点。
 

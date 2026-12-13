@@ -319,6 +319,7 @@ public class XrcIntegrationTest {
     public void testGasFeeIsPaidToTheMiner() throws Exception {
         BigInteger senderBefore = engine.getLedger().getBalance(sender20);
         BigInteger minerBefore = engine.getLedger().getBalance(miner20);
+        long depositBefore = engine.getStorageDepositPool();
         long gasPrice = 300L;
 
         XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, gasPrice, 0,
@@ -337,7 +338,9 @@ public class XrcIntegrationTest {
         BigInteger fee = BigInteger.valueOf(receipt.getFeePaid());
         BigInteger minerFee = BigInteger.valueOf(receipt.getMinerFee());
         assertEquals(minerBefore.add(minerFee), engine.getLedger().getBalance(miner20));
-        assertEquals(senderBefore.subtract(fee), engine.getLedger().getBalance(sender20));
+        BigInteger deposit = BigInteger.valueOf(engine.getStorageDepositPool() - depositBefore);
+        assertEquals(senderBefore.subtract(fee).subtract(deposit),
+                engine.getLedger().getBalance(sender20));
     }
 
     @Test
@@ -460,6 +463,34 @@ public class XrcIntegrationTest {
         ImportResult result = blockchain.tryToConnect(tx);
         assertEquals(ImportResult.INVALID_BLOCK, result);
         assertTrue(result.getErrorInfo().contains("zero-valued"));
+    }
+
+    @Test
+    public void testStorageDepositIsChargedAndRefunded() throws Exception {
+        long before = engine.getStorageDepositPool();
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 0,
+                Bytes.fromHexString(STORAGE_INIT).toArray(), XAmount.ZERO);
+        connectAndApply(deploy);
+        long afterDeploy = engine.getStorageDepositPool();
+        assertTrue("new contract code must be covered by a deposit",
+                afterDeploy > before);
+
+        Bytes contract = deploy.getContractAddress();
+        byte[] storeSeven = new byte[32];
+        storeSeven[31] = 7;
+        XrcService.Submission store = service.call(key, UInt64.valueOf(2), contract, storeSeven,
+                300_000, 0, XAmount.ZERO);
+        connectAndApply(store);
+        long afterStore = engine.getStorageDepositPool();
+        assertTrue("a new storage slot must be covered by a deposit", afterStore > afterDeploy);
+
+        XrcService.Submission clear = service.call(key, UInt64.valueOf(3), contract, new byte[32],
+                300_000, 0, XAmount.ZERO);
+        connectAndApply(clear);
+        long afterClear = engine.getStorageDepositPool();
+        assertTrue("clearing a slot must refund its deposit", afterClear < afterStore);
+        assertEquals("the refund equals the current per-byte deposit of one slot",
+                0L, (afterStore - afterClear) % (32L * XrcConstants.STORAGE_DEPOSIT_PER_BYTE));
     }
 
     @Test

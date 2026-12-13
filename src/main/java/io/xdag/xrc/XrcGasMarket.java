@@ -285,6 +285,35 @@ public class XrcGasMarket {
     }
 
     /**
+     * Deletes base-fee and gas-usage records older than the retention window. Records inside the
+     * reorg window are always kept, so unwinding never loses the value it needs.
+     */
+    public void pruneBefore(long finishedHeight) {
+        long cutoff = finishedHeight - XrcConstants.GAS_RECORD_RETENTION_BLOCKS;
+        if (cutoff <= 0) {
+            return;
+        }
+        pruneHeightRecords("baseFee/", cutoff);
+        pruneHeightRecords("gasUsed/", cutoff);
+    }
+
+    private void pruneHeightRecords(String prefix, long cutoff) {
+        byte[] keyPrefix = XrcContractStore.metaPrefix(prefix);
+        for (org.apache.commons.lang3.tuple.Pair<byte[], byte[]> row : store.prefix(keyPrefix)) {
+            String name = new String(row.getKey(),
+                    java.nio.charset.StandardCharsets.UTF_8).substring(1);
+            try {
+                long height = Long.parseLong(name.substring(prefix.length()));
+                if (height < cutoff) {
+                    store.delete(row.getKey());
+                }
+            } catch (RuntimeException ignored) {
+                // Not a height record; leave it alone.
+            }
+        }
+    }
+
+    /**
      * Next base fee from the current base fee and the gas used by the block.
      */
     public static long nextBaseFee(long baseFee, long gasUsed) {

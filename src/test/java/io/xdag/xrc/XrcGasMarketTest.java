@@ -141,4 +141,29 @@ public class XrcGasMarketTest {
             assertTrue(expected.getMessage().contains("exceeded"));
         }
     }
+
+    @Test
+    public void testPruneBeforeKeepsReorgWindow() {
+        XrcContractStore store = new XrcContractStore(new InMemoryKVSource());
+        XrcGasMarket market = new XrcGasMarket(store, 0);
+        market.initialize();
+        for (long height = 1; height <= 10; height++) {
+            market.beginBlock(height);
+            market.commitBlock(new XrcBlockContext(height, market.baseFeeAt(height),
+                    XrcConstants.BLOCK_GAS_LIMIT, Bytes.wrap(new byte[20])));
+        }
+        // A record older than the retention window is removed, a recent one is kept.
+        long oldHeight = 1;
+        long recentHeight = 10;
+        market.pruneBefore(oldHeight + XrcConstants.GAS_RECORD_RETENTION_BLOCKS + 5);
+        assertEquals(0L, market.gasUsedAt(oldHeight));
+        assertTrue(market.hasGasUsed(recentHeight));
+
+        // Pruning right at the boundary must keep every record inside the reorg window.
+        XrcGasMarket second = new XrcGasMarket(store, 0);
+        second.initialize();
+        second.pruneBefore(second.lastBlockHeight() + 1);
+        assertTrue(second.hasGasUsed(second.lastBlockHeight()));
+        assertEquals(market.baseFeeAt(recentHeight), second.baseFeeAt(recentHeight));
+    }
 }

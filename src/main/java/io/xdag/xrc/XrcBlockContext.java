@@ -26,6 +26,9 @@ package io.xdag.xrc;
 
 import org.apache.tuweni.bytes.Bytes;
 
+import java.util.HashMap;
+import java.util.Map;
+
 /**
  * Gas accounting state shared by all contract transactions applied by one main block.
  *
@@ -41,6 +44,8 @@ public final class XrcBlockContext {
     private final long gasLimit;
     private final Bytes coinbase;
     private long gasUsed;
+    private long payloadChunksUsed;
+    private final Map<Bytes, Integer> payloadChunksBySender = new HashMap<>();
 
     public XrcBlockContext(long height, long baseFee, long gasLimit, Bytes coinbase) {
         this(height, baseFee, gasLimit, coinbase, 0L);
@@ -84,6 +89,42 @@ public final class XrcBlockContext {
      */
     public boolean canFit(long txGasLimit) {
         return txGasLimit > 0 && gasUsed <= gasLimit - txGasLimit;
+    }
+
+    /**
+     * Whether the payload chain of {@code sender} still fits into both the per-block and the
+     * per-address payload budget of this block.
+     */
+    public boolean canFitPayload(Bytes sender, int chunks) {
+        if (chunks <= 0) {
+            return true;
+        }
+        if (payloadChunksUsed > XrcConstants.MAX_PAYLOAD_CHUNKS_PER_BLOCK - chunks) {
+            return false;
+        }
+        int senderUsed = sender == null ? 0 : payloadChunksBySender.getOrDefault(sender, 0);
+        return senderUsed <= XrcConstants.MAX_PAYLOAD_CHUNKS_PER_ADDRESS - chunks;
+    }
+
+    /**
+     * Reserves payload budget for a transaction that the block includes, whether its execution
+     * succeeds or not.
+     */
+    public void addPayloadChunks(Bytes sender, int chunks) {
+        if (chunks <= 0) {
+            return;
+        }
+        if (!canFitPayload(sender, chunks)) {
+            throw new IllegalStateException("block payload budget exceeded");
+        }
+        payloadChunksUsed += chunks;
+        if (sender != null) {
+            payloadChunksBySender.merge(sender.copy(), chunks, Integer::sum);
+        }
+    }
+
+    public long getPayloadChunksUsed() {
+        return payloadChunksUsed;
     }
 
     public void addGasUsed(long gas) {

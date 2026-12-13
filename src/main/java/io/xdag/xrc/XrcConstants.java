@@ -70,6 +70,15 @@ public final class XrcConstants {
     /** Default upper bound for a single transaction gas limit. */
     public static final long DEFAULT_MAX_GAS_LIMIT = 10_000_000L;
 
+    /**
+     * Maximum number of payload chunks (512-byte blocks) a main block may carry. Bounds the DAG
+     * storage and propagation cost of one block independently of the per-transaction limit.
+     */
+    public static final int MAX_PAYLOAD_CHUNKS_PER_BLOCK = 256;
+
+    /** Maximum number of payload chunks one sender may place in a single main block. */
+    public static final int MAX_PAYLOAD_CHUNKS_PER_ADDRESS = 128;
+
     // ------------------------------------------------------------------
     // Gas market (protocol constants, not configurable)
     // ------------------------------------------------------------------
@@ -104,6 +113,19 @@ public final class XrcConstants {
     /** Maximum gas price a user may bid, in native units per gas. */
     public static final long MAX_GAS_PRICE = 1_000_000_000L;
 
+    /**
+     * Storage deposit per net new byte of contract storage or code, in native ledger units. The
+     * deposit is held by the protocol and refunded when the same state is freed again, so
+     * permanent state growth is paid for instead of being subsidised by all nodes.
+     */
+    public static final long STORAGE_DEPOSIT_PER_BYTE = 100_000L;
+
+    /** Gas-market records older than this are pruned when archive mode is off. */
+    public static final long GAS_RECORD_RETENTION_BLOCKS = 1024L;
+
+    /** State digests older than this are pruned when archive mode is off. */
+    public static final long GAS_DIGEST_RETENTION_BLOCKS = 1024L;
+
     /** Gas charged per payload block to account for DAG storage and propagation. */
     /**
      * Payload bytes are charged at the same rate as non-zero calldata. A payload block carries
@@ -133,6 +155,8 @@ public final class XrcConstants {
     public static final byte STATE_META = 0x05;
     public static final byte STATE_JOURNAL_INDEX = 0x06;
     public static final byte STATE_RECEIPT_INDEX = 0x07;
+    /** Promoted payload chains that are not yet applied by a main block. */
+    public static final byte STATE_PAYLOAD_REF = 0x08;
 
     /**
      * Reorg window for undo journals. A deeper reorg cannot restore contract state from the
@@ -141,4 +165,9 @@ public final class XrcConstants {
     public static final long JOURNAL_RETENTION_BLOCKS = 256L;
     /** Receipts are kept for roughly six days of main blocks and then pruned. */
     public static final long RECEIPT_RETENTION_BLOCKS = 8192L;
+    /**
+     * A promoted payload chain that no main block applied within this many blocks is considered
+     * abandoned. Its blocks are deleted when the transaction block itself is gone as well.
+     */
+    public static final long PAYLOAD_PENDING_RETENTION_BLOCKS = 512L;
 }

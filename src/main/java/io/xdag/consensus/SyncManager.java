@@ -174,8 +174,11 @@ public class SyncManager extends AbstractXdagLifecycle {
     // TODO: Modify consensus
     public ImportResult importBlock(BlockWrapper blockWrapper) {
         log.debug("importBlock:{}", blockWrapper.getBlock().getHashLow());
-        ImportResult importResult = blockchain
-                .tryToConnect(new Block(new XdagBlock(blockWrapper.getBlock().getXdagBlock().getData().toArray())));
+        Peer origin = blockWrapper.getRemotePeer();
+        String originPeer = origin == null ? null : origin.getIp() + ":" + origin.getPort();
+        ImportResult importResult = blockchain.tryToConnect(
+                new Block(new XdagBlock(blockWrapper.getBlock().getXdagBlock().getData().toArray())),
+                originPeer);
 
         if (importResult == EXIST) {
             log.debug("Block have exist:{}", blockWrapper.getBlock().getHashLow());
