@@ -691,14 +691,14 @@ public class XrcEngine {
         try {
             List<Address> inputs = txBlock.getInputs();
             if (inputs == null || inputs.size() != 1 || txBlock.getTxNonceField() == null) {
-                return failEarly(txHash, blockHash, height, remark, new byte[20],
+                throw new IllegalStateException(
                         "XRC transaction must have exactly one account input and a nonce");
             }
             sender20 = BasicUtils.hash2byte(inputs.get(0).getAddress());
             txNonce = txBlock.getTxNonceField().getTransactionNonce().toLong();
         } catch (Throwable t) {
-            return failEarly(txHash, blockHash, height, remark, new byte[20],
-                    "malformed transaction: " + t.getMessage());
+            throw new IllegalStateException("malformed XRC transaction "
+                    + txBlock.getHashLow().toHexString(), t);
         }
 
         XrcEnvelope envelope;
@@ -723,22 +723,35 @@ public class XrcEngine {
             }
             envelope.validate(chainId, PROTOCOL_MAX_GAS_LIMIT);
             envelope.validateAgainst(txNonce, sender20);
-            if (context != null) {
-                envelope.validateGasPrice(context.getBaseFee());
-                if (!context.canFit(envelope.getGasLimit())) {
-                    return failLate(envelope, txHash, blockHash, height, true,
-                            "block gas limit exceeded: used " + context.getGasUsed() + " of "
-                                    + context.getGasLimit());
-                }
-                if (!context.canFitPayload(envelope.getSender(), remark.getChunkCount())) {
-                    return failLate(envelope, txHash, blockHash, height, true,
-                            "block payload limit exceeded: used " + context.getPayloadChunksUsed()
-                                    + " of " + XrcConstants.MAX_PAYLOAD_CHUNKS_PER_BLOCK
-                                    + " chunks");
-                }
-            }
+        } catch (XrcValidationException e) {
+            // The transaction was admitted into the block store with a valid signed payload
+            // commitment. Missing or changed payload data at apply time is a local integrity
+            // failure; silently producing a failed receipt would diverge from nodes that have
+            // the data, so stop instead of extending contract state.
+            throw new IllegalStateException("XRC transaction " + txBlock.getHashLow().toHexString()
+                    + " has missing or invalid payload data: " + e.getMessage(), e);
         } catch (Throwable t) {
-            return failEarly(txHash, blockHash, height, remark, sender20.toArray(), t.getMessage());
+            throw new IllegalStateException("malformed XRC transaction "
+                    + txBlock.getHashLow().toHexString(), t);
+        }
+
+        if (context != null) {
+            try {
+                envelope.validateGasPrice(context.getBaseFee());
+            } catch (XrcValidationException e) {
+                return failLate(envelope, txHash, blockHash, height, true, e.getMessage());
+            }
+            if (!context.canFit(envelope.getGasLimit())) {
+                return failLate(envelope, txHash, blockHash, height, true,
+                        "block gas limit exceeded: used " + context.getGasUsed() + " of "
+                                + context.getGasLimit());
+            }
+            if (!context.canFitPayload(envelope.getSender(), remark.getChunkCount())) {
+                return failLate(envelope, txHash, blockHash, height, true,
+                        "block payload limit exceeded: used " + context.getPayloadChunksUsed()
+                                + " of " + XrcConstants.MAX_PAYLOAD_CHUNKS_PER_BLOCK
+                                + " chunks");
+            }
         }
 
         return runEnvelope(envelope, remark.getChunkCount(), txHash, blockHash, height, mainBlock,
@@ -873,15 +886,6 @@ public class XrcEngine {
             settlement.addBalance(coinbase, BigInteger.valueOf(minerFee));
         }
         persistTransaction(txHash, blockHash, height, settlement, receipt, gasUsed, 0L);
-    }
-
-    private XrcExecutionResult failEarly(byte[] txHash, byte[] blockHash, long height, XrcRemark remark,
-                                         byte[] sender20, String error) {
-        Bytes contract = remark.getOp() == XrcOp.CREATE ? Bytes.EMPTY : Bytes.wrap(new byte[20]);
-        XrcReceipt receipt = new XrcReceipt(txHash, blockHash, height, sender20, contract.toArray(),
-                remark.getOp(), false, 0, 0, 0, 0, 0, 0, Bytes.EMPTY, new ArrayList<>(), error);
-        storeReceipt(receipt);
-        return new XrcExecutionResult(false, 0, Bytes.EMPTY, contract, error, receipt);
     }
 
     private XrcExecutionResult failLate(XrcEnvelope envelope, byte[] txHash, byte[] blockHash, long height,
@@ -1201,6 +1205,14 @@ public class XrcEngine {
 
     public boolean isStateCorrupted() {
         return stateCorrupted;
+    }
+
+    /**
+     * Records an integrity failure discovered outside the engine (for example a referenced block
+     * disappearing during main-chain application). Contract state must not be extended afterwards.
+     */
+    public void markIntegrityFailure(String reason) {
+        markCorrupted(reason, null);
     }
 
     private void revertInternal(Block txBlock) {

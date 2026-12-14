@@ -841,6 +841,25 @@ public class XrcIntegrationTest {
     }
 
     @Test
+    public void testMissingPayloadAtApplyTimeStopsTheEngineInsteadOfFailingTheReceipt() throws Exception {
+        XrcService.Submission submission = service.deploy(key, UInt64.ONE, 1_000_000, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray(), XAmount.ZERO);
+        connectPayloadsAndTransaction(submission);
+
+        // Corrupt the local block store after admission: the transaction block still exists but
+        // its signed payload chain is no longer complete.
+        Block head = submission.getPayloadBlocks().get(0);
+        assertTrue(kernel.getBlockStore().deletePayloadBlock(head.getHashLow()));
+
+        mineMainBlock(submission.getTransactionBlock());
+
+        assertTrue("missing payload data at apply time must fail stop",
+                engine.isStateCorrupted());
+        assertNull("a corrupted apply must not leave a success/failure receipt as if it ran",
+                engine.getReceipt(submission.getTransactionBlock().getHashLow()));
+    }
+
+    @Test
     public void testStateWriteFailureMarksTheEngineCorrupted() throws Exception {
         ToggleBatchKVSource failingSource = new ToggleBatchKVSource(engine.getContractStore().getDb());
         java.lang.reflect.Field storeField = XrcEngine.class.getDeclaredField("contractStore");
@@ -883,20 +902,11 @@ public class XrcIntegrationTest {
     }
 
     private Block connectAndApply(XrcService.Submission submission) {
-        List<Block> payloads = new ArrayList<>(submission.getPayloadBlocks());
-        for (int i = payloads.size() - 1; i >= 0; i--) {
-            Block payload = payloads.get(i);
-            ImportResult result = blockchain.tryToConnect(payload);
-            assertTrue("payload block rejected: " + result + " " + result.getErrorInfo(),
-                    result == ImportResult.IMPORTED_BEST || result == ImportResult.IMPORTED_NOT_BEST
-                            || result == ImportResult.EXIST || result == ImportResult.IN_MEM);
-        }
-        Block tx = submission.getTransactionBlock();
-        ImportResult txResult = blockchain.tryToConnect(tx);
-        assertTrue("transaction block rejected: " + txResult + " " + txResult.getErrorInfo(),
-                txResult == ImportResult.IMPORTED_BEST || txResult == ImportResult.IMPORTED_NOT_BEST
-                        || txResult == ImportResult.EXIST);
+        connectPayloadsAndTransaction(submission);
+        return mineMainBlock(submission.getTransactionBlock());
+    }
 
+    private Block mineMainBlock(Block tx) {
         long timestamp = Math.max(++nextTimestamp, tx.getTimestamp() + 1);
         List<Address> refs = new ArrayList<>();
         // link to the previous main block so that the test chain has a real ancestor and a

@@ -683,8 +683,15 @@ public class BlockchainImpl implements Blockchain {
                 memOrphanPool.put(block.getHashLow(), block);
                 xdagStats.nextra++;
             } else {
-                if (xrcTransaction) {
-                    promotePayloadChain(block);
+                if (xrcTransaction && !promotePayloadChain(block)) {
+                    // Never store a transaction whose payload chain is incomplete. Otherwise this
+                    // node would later apply it as a failed transaction while nodes that have the
+                    // payload execute it successfully, which is a consensus divergence.
+                    result = ImportResult.ERROR;
+                    result.setErrorInfo("Cannot persist the XRC payload chain; transaction not stored");
+                    log.warn("Rejecting XRC transaction {}: payload chain could not be persisted",
+                            block.getHashLow().toHexString());
+                    return result;
                 }
                 saveBlock(block);
                 dealOrphan(block);
@@ -1180,6 +1187,20 @@ public class BlockchainImpl implements Blockchain {
         return applyBlock(flag, block, flag ? block : null, null);
     }
 
+    /**
+     * A referenced block must exist while its referrer is being applied. A missing child would
+     * otherwise raise a bare NullPointerException and leave the node running with an incomplete
+     * DAG; mark contract state unsafe and fail loudly instead.
+     */
+    private void failMissingReference(Block parent, Address link) {
+        String message = "Missing referenced block " + link.getAddress().toHexString()
+                + " while applying " + parent.getHashLow().toHexString();
+        if (xrcEngine != null) {
+            xrcEngine.markIntegrityFailure(message);
+        }
+        throw new IllegalStateException(message);
+    }
+
     private XAmount applyBlock(boolean flag, Block block, Block mainBlock, XrcBlockContext xrcContext) {
         // Block already processed
         if ((block.getInfo().flags & BI_MAIN_REF) != 0) {
@@ -1201,8 +1222,14 @@ public class BlockchainImpl implements Blockchain {
         for (Address link : links) {
             if (!link.isAddress) {
                 Block ref = getBlockByHash(link.getAddress(), false);
+                if (ref == null) {
+                    failMissingReference(block, link);
+                }
                 if ((ref.getInfo().flags & BI_MAIN_REF) != 0) continue;
                 ref = getBlockByHash(link.getAddress(), true);
+                if (ref == null) {
+                    failMissingReference(block, link);
+                }
                 ref.getInfo().setFee(XAmount.ZERO);
 
                 XAmount childGas = applyBlock(false, ref, mainBlock, xrcContext);
@@ -1471,7 +1498,17 @@ public class BlockchainImpl implements Blockchain {
                     : null;
 
             // Recursively execute blocks referenced by main block and get fees
-            XAmount mainBlockFee = applyBlock(true, block, block, xrcContext); //the mainBlock may have tx, return the fee to itself.
+            XAmount mainBlockFee;
+            try {
+                mainBlockFee = applyBlock(true, block, block, xrcContext); //the mainBlock may have tx, return the fee to itself.
+            } catch (RuntimeException e) {
+                if (xrcContext != null) {
+                    xrcEngine.abortBlock(xrcContext);
+                }
+                log.error("Failed to apply main block {}, stopping its application",
+                        block.getHashLow().toHexString(), e);
+                return;
+            }
             if (mainBlockFee.compareTo(XAmount.ZERO) < 0) {// normal mainBlock will not go into this
                 // The block was not applied (duplicate or rejected); do not advance the gas market.
                 if (xrcContext != null) {
@@ -2064,44 +2101,85 @@ public class BlockchainImpl implements Blockchain {
      * copies. Payload blocks are written before the transaction so that a restart cannot leave a
      * connected transaction without its data.
      */
-    private void promotePayloadChain(Block txBlock) {
+    private boolean promotePayloadChain(Block txBlock) {
         try {
             XrcRemark remark = XrcRemark.parse(txBlock.getInfo().getRemark());
             if (remark == null || remark.getChunkCount() <= 0) {
-                return;
+                return false;
             }
             List<Address> refs = XrcPayload.collectPayloadRefs(txBlock);
             if (refs.size() != 1) {
-                return;
+                return false;
             }
             Bytes32 head = refs.get(0).getAddress();
+            int chunkCount = remark.getChunkCount();
+
+            // First pass: locate every chunk without writing anything. Some chunks may already
+            // be persisted (partial promotion before a crash), the rest must be in the pool.
+            List<Block> toWrite = new ArrayList<>();
+            List<Bytes32> pooledHashes = new ArrayList<>();
             Bytes32 next = head;
-            for (int i = 0; i < remark.getChunkCount(); i++) {
-                Block payload = payloadPool.remove(next);
+            for (int i = 0; i < chunkCount; i++) {
+                Block payload = payloadPool.get(next);
+                boolean fromPool = payload != null;
                 if (payload == null) {
-                    // The block may already have been promoted (for example after a partial
-                    // promotion or a restart); verify it and continue with the next link.
                     payload = getBlockByHash(next, true);
-                    if (payload == null || !XrcPayload.isPayloadBlock(payload)) {
-                        return;
+                }
+                if (payload == null || !XrcPayload.isPayloadBlock(payload)) {
+                    log.warn("XRC payload chain of {} is incomplete at chunk {} ({})",
+                            txBlock.getHashLow().toHexString(), i, next);
+                    return false;
+                }
+                if (fromPool) {
+                    toWrite.add(payload);
+                    pooledHashes.add(next);
+                }
+                if (i < chunkCount - 1) {
+                    next = XrcPayload.readNext(payload);
+                    if (next == null) {
+                        log.warn("XRC payload chain of {} ends at chunk {} of {}",
+                                txBlock.getHashLow().toHexString(), i, chunkCount);
+                        return false;
                     }
-                } else {
+                }
+            }
+
+            // Write the missing chunks. On failure remove what this call wrote so the pool and
+            // the block store remain consistent and the transaction can be retried later.
+            List<Bytes32> written = new ArrayList<>();
+            try {
+                for (Block payload : toWrite) {
+                    written.add(payload.getHashLow());
                     saveBlock(payload);
                 }
-                next = XrcPayload.readNext(payload);
-                if (i < remark.getChunkCount() - 1 && next == null) {
-                    return;
+            } catch (Throwable t) {
+                for (Bytes32 hash : written) {
+                    try {
+                        blockStore.deletePayloadBlock(hash);
+                    } catch (Throwable cleanupFailure) {
+                        log.warn("Failed to roll back partially promoted payload {}",
+                                hash.toHexString(), cleanupFailure);
+                    }
                 }
+                log.warn("Failed to persist XRC payload chain for {}",
+                        txBlock.getHashLow().toHexString(), t);
+                return false;
+            }
+
+            for (Bytes32 hash : pooledHashes) {
+                payloadPool.remove(hash);
             }
             // The transaction paid for this chain. Track it so abandoned chains (never included
             // in a main block) can be reclaimed after the retention window.
             if (xrcEngine != null) {
-                xrcEngine.onPayloadChainPromoted(head, txBlock.getHashLow(), remark.getChunkCount(),
+                xrcEngine.onPayloadChainPromoted(head, txBlock.getHashLow(), chunkCount,
                         xdagStats.nmain);
             }
             payloadPool.unpin(head);
+            return true;
         } catch (Throwable t) {
             log.warn("Failed to promote XRC payload chain for {}", txBlock.getHashLow().toHexString(), t);
+            return false;
         }
     }
 
