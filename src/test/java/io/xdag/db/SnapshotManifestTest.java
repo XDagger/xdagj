@@ -24,6 +24,7 @@
 
 package io.xdag.db;
 
+import io.xdag.Network;
 import io.xdag.config.DevnetConfig;
 import io.xdag.config.spec.SnapshotSpec;
 import org.junit.Rule;
@@ -52,6 +53,55 @@ public class SnapshotManifestTest {
         config.getSnapshotSpec().setSnapshotHeight(height);
         config.getSnapshotSpec().setSnapshotTime(1234567L);
         return config.getSnapshotSpec();
+    }
+
+
+    @Test
+    public void testExtendedManifestRoundTrip() throws Exception {
+        Path dir = SnapshotManifest.directory(root.getRoot().getAbsolutePath());
+        Files.createDirectories(dir);
+        String digest = "ab".repeat(32);
+        new SnapshotManifest(1000, 5000, true, 1000, "devnet", 22598, digest).write(dir);
+
+        SnapshotManifest loaded = SnapshotManifest.load(root.getRoot().getAbsolutePath());
+        assertEquals("devnet", loaded.getNetwork());
+        assertEquals(22598, loaded.getChainId());
+        assertEquals(digest, loaded.getStateDigest());
+    }
+
+    @Test
+    public void testNetworkAndChainIdMismatchAreRefused() {
+        String digest = "00".repeat(32);
+        SnapshotManifest manifest = new SnapshotManifest(1000, 5000, true, 1000,
+                "mainnet", 22596, digest);
+        manifest.requireMatches(spec(1000), Network.MAINNET, 22596);
+        try {
+            manifest.requireMatches(spec(1000), Network.TESTNET, 22597);
+            fail("a snapshot from another network must be refused");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("network mismatch"));
+        }
+        try {
+            manifest.requireMatches(spec(1000), Network.MAINNET, 22597);
+            fail("a snapshot from another chain id must be refused");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("chain id mismatch"));
+        }
+    }
+
+    @Test
+    public void testMalformedStateDigestIsRefused() throws Exception {
+        Path dir = SnapshotManifest.directory(root.getRoot().getAbsolutePath());
+        Files.createDirectories(dir);
+        Files.writeString(dir.resolve(SnapshotManifest.FILE_NAME),
+                "version=1\nheight=10\ntime=20\nsnapshotJ=true\nxrcLastAppliedHeight=10\n"
+                        + "stateDigest=not-a-digest\ncomplete=true\n", StandardCharsets.UTF_8);
+        try {
+            SnapshotManifest.load(root.getRoot().getAbsolutePath());
+            fail("a manifest with an invalid state digest must be refused");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("malformed"));
+        }
     }
 
     @Test

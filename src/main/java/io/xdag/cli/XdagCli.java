@@ -546,8 +546,11 @@ public class XdagCli extends Launcher {
             SnapshotManifest.copyRecursively(Paths.get(storeDir, DatabaseName.CONTRACT.toString()),
                     staging.resolve(DatabaseName.CONTRACT.toString()));
 
+            String xrcStateDigest = readXrcStateDigest();
             SnapshotManifest manifest = new SnapshotManifest(snapshotStore.getHeight(),
-                    snapshotStore.getNextTime(), true, xrcLastAppliedHeight);
+                    snapshotStore.getNextTime(), true, xrcLastAppliedHeight,
+                    getConfig().getNetwork().toString(),
+                    getConfig().getXrcSpec().getXrcChainId(), xrcStateDigest);
             // The RocksDB instances must be closed before their directories are moved.
             closeQuietly(snapshotSource, indexSource, blockSource);
             snapshotSource = null;
@@ -597,6 +600,23 @@ public class XdagCli extends Launcher {
                 return -1;
             }
             return org.apache.tuweni.bytes.Bytes.wrap(raw).toLong();
+        } finally {
+            contractSource.close();
+        }
+    }
+
+    /**
+     * Reads the contract state digest that belongs to the snapshot. An empty or pre-activation
+     * database records the all-zero digest, matching the engine's initial state.
+     */
+    private String readXrcStateDigest() {
+        RocksdbKVSource contractSource = new RocksdbKVSource(DatabaseName.CONTRACT.toString());
+        contractSource.setConfig(getConfig());
+        contractSource.init();
+        try {
+            XrcContractStore store = new XrcContractStore(contractSource);
+            byte[] raw = store.getMeta(XrcContractStore.META_STATE_DIGEST);
+            return org.bouncycastle.util.encoders.Hex.toHexString(raw == null ? new byte[32] : raw);
         } finally {
             contractSource.close();
         }

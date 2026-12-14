@@ -184,7 +184,8 @@ public class XrcEngine {
         if (snapshot == null) {
             return null;
         }
-        snapshot.requireMatches(kernel.getConfig().getSnapshotSpec());
+        snapshot.requireMatches(kernel.getConfig().getSnapshotSpec(),
+                kernel.getConfig().getNetwork(), chainId);
         boolean pendingBoot = kernel.getBlockStore() == null || !kernel.getBlockStore().isSnapshotBoot();
         if (pendingBoot) {
             long activation = getActivationHeight();
@@ -215,6 +216,16 @@ public class XrcEngine {
         long last = getLastAppliedHeight();
         long activation = getActivationHeight();
         boolean booted = kernel.getBlockStore() != null && kernel.getBlockStore().isSnapshotBoot();
+        String expectedDigest = snapshot.getStateDigest();
+        if (expectedDigest != null) {
+            String actualDigest = org.bouncycastle.util.encoders.Hex.toHexString(
+                    getStateDigest().toArray());
+            if (!expectedDigest.equalsIgnoreCase(actualDigest)) {
+                throw new IllegalStateException("snapshot CONTRACT state digest mismatch: manifest"
+                        + " records " + expectedDigest + " but the installed database is at "
+                        + actualDigest + "; the snapshot is stale or partial");
+            }
+        }
         if (activation >= 0 && snapshot.getHeight() >= activation) {
             if (snapshot.getXrcLastAppliedHeight() != snapshot.getHeight()) {
                 throw new IllegalStateException("snapshot CONTRACT state is at height "

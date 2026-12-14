@@ -24,6 +24,7 @@
 
 package io.xdag.db;
 
+import io.xdag.Network;
 import io.xdag.config.spec.SnapshotSpec;
 
 import java.io.IOException;
@@ -55,12 +56,26 @@ public final class SnapshotManifest {
     private final long time;
     private final boolean snapshotJ;
     private final long xrcLastAppliedHeight;
+    /** Network label, or {@code null} for a legacy manifest that did not record it. */
+    private final String network;
+    /** XRC chain id, or {@code 0} for a legacy manifest that did not record it. */
+    private final int chainId;
+    /** Contract state digest at the snapshot height, or {@code null} for a legacy manifest. */
+    private final String stateDigest;
 
     public SnapshotManifest(long height, long time, boolean snapshotJ, long xrcLastAppliedHeight) {
+        this(height, time, snapshotJ, xrcLastAppliedHeight, null, 0, null);
+    }
+
+    public SnapshotManifest(long height, long time, boolean snapshotJ, long xrcLastAppliedHeight,
+                            String network, int chainId, String stateDigest) {
         this.height = height;
         this.time = time;
         this.snapshotJ = snapshotJ;
         this.xrcLastAppliedHeight = xrcLastAppliedHeight;
+        this.network = network;
+        this.chainId = chainId;
+        this.stateDigest = stateDigest;
     }
 
     public long getHeight() {
@@ -77,6 +92,18 @@ public final class SnapshotManifest {
 
     public long getXrcLastAppliedHeight() {
         return xrcLastAppliedHeight;
+    }
+
+    public String getNetwork() {
+        return network;
+    }
+
+    public int getChainId() {
+        return chainId;
+    }
+
+    public String getStateDigest() {
+        return stateDigest;
     }
 
     public static Path directory(String storeDir) {
@@ -115,14 +142,31 @@ public final class SnapshotManifest {
             throw new IllegalStateException("snapshot manifest " + file + " is marked incomplete");
         }
         try {
+            String network = blankToNull(properties.getProperty("network"));
+            String chainIdText = properties.getProperty("chainId");
+            int chainId = chainIdText == null || chainIdText.isBlank()
+                    ? 0
+                    : Integer.parseInt(chainIdText.trim());
+            String stateDigest = blankToNull(properties.getProperty("stateDigest"));
+            if (stateDigest != null && !stateDigest.matches("[0-9a-fA-F]{64}")) {
+                throw new IllegalArgumentException("invalid stateDigest in snapshot manifest");
+            }
+            if (network != null && Network.of(network) == null) {
+                throw new IllegalArgumentException("unknown network in snapshot manifest: " + network);
+            }
             return new SnapshotManifest(
                     Long.parseLong(properties.getProperty("height")),
                     Long.parseLong(properties.getProperty("time")),
                     Boolean.parseBoolean(properties.getProperty("snapshotJ")),
-                    Long.parseLong(properties.getProperty("xrcLastAppliedHeight")));
+                    Long.parseLong(properties.getProperty("xrcLastAppliedHeight")),
+                    network, chainId, stateDigest);
         } catch (RuntimeException e) {
             throw new IllegalStateException("malformed snapshot manifest " + file, e);
         }
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     /**
@@ -141,6 +185,22 @@ public final class SnapshotManifest {
         }
     }
 
+    /**
+     * Also checks the network identity and XRC chain id recorded by newer manifests. Legacy
+     * manifests without those fields are still accepted after the height check.
+     */
+    public void requireMatches(SnapshotSpec spec, Network expectedNetwork, int expectedChainId) {
+        requireMatches(spec);
+        if (network != null && expectedNetwork != null && !network.equals(expectedNetwork.toString())) {
+            throw new IllegalStateException("snapshot network mismatch: snapshot is " + network
+                    + " but the node is configured for " + expectedNetwork);
+        }
+        if (chainId != 0 && expectedChainId != 0 && chainId != expectedChainId) {
+            throw new IllegalStateException("snapshot chain id mismatch: snapshot is " + chainId
+                    + " but the node uses " + expectedChainId);
+        }
+    }
+
     /** Writes the manifest into {@code snapshotDir}; called only after all data was copied. */
     public void write(Path snapshotDir) throws IOException {
         Properties properties = new Properties();
@@ -149,6 +209,15 @@ public final class SnapshotManifest {
         properties.setProperty("time", Long.toString(time));
         properties.setProperty("snapshotJ", Boolean.toString(snapshotJ));
         properties.setProperty("xrcLastAppliedHeight", Long.toString(xrcLastAppliedHeight));
+        if (network != null) {
+            properties.setProperty("network", network);
+        }
+        if (chainId != 0) {
+            properties.setProperty("chainId", Integer.toString(chainId));
+        }
+        if (stateDigest != null) {
+            properties.setProperty("stateDigest", stateDigest);
+        }
         properties.setProperty("complete", "true");
         Path file = snapshotDir.resolve(FILE_NAME);
         try (OutputStream out = Files.newOutputStream(file)) {

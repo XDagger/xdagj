@@ -126,9 +126,8 @@ public class SnapshotStoreImpl implements SnapshotStore {
                             blockInfo = (BlockInfo) deserialize(iter.value(), BlockInfo.class);
                         }
                     } catch (DeserializationException e) {
-//                        log.error("hash low:{}", Hex.toHexString(blockInfo.getHashlow()));
-                        log.error("can't deserialize data:{}", Hex.toHexString(iter.value()));
-                        log.error(e.getMessage(), e);
+                        throw new IllegalStateException("cannot deserialize snapshot index entry "
+                                + Hex.toHexString(iter.key()), e);
                     }
                     // Has public key or block data
                     if (blockInfo.getSnapshotInfo() != null) {
@@ -156,7 +155,7 @@ public class SnapshotStoreImpl implements SnapshotStore {
                 }
             }
         } catch (Exception e) {
-            log.error(e.getMessage(), e);
+            throw new IllegalStateException("failed to build the snapshot block index", e);
         }
 
         byte[] preSeed = snapshotSource.get(new byte[]{SNAPSHOT_PRESEED});
@@ -172,9 +171,8 @@ public class SnapshotStoreImpl implements SnapshotStore {
                         try {
                             blockInfo = (BlockInfo) deserialize(iter.value(), BlockInfo.class);
                         } catch (DeserializationException e) {
-                            log.error("hash low:{}", Hex.toHexString(blockInfo.getHashlow()));
-                            log.error("can't deserialize data:{}", Hex.toHexString(iter.value()));
-                            log.error(e.getMessage(), e);
+                            throw new IllegalStateException("cannot deserialize snapshot data entry",
+                                    e);
                         }
                         int flag = blockInfo.getFlags();
                         int keyIndex = -1;
@@ -243,7 +241,7 @@ public class SnapshotStoreImpl implements SnapshotStore {
                 txHistoryStore.batchSaveTxHistory(null);
             }
         } catch (Exception e) {
-            log.error(e.getMessage(), e);
+            throw new IllegalStateException("failed to restore the snapshot block index", e);
         }
     }
 
@@ -300,7 +298,7 @@ public class SnapshotStoreImpl implements SnapshotStore {
         try {
             value = serialize(blockInfo);
         } catch (SerializationException e) {
-            log.error(e.getMessage(), e);
+            throw new IllegalStateException("failed to serialize snapshot block info", e);
         }
         snapshotSource.put(iter.key(), value);
     }

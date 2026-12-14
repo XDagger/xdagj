@@ -114,6 +114,12 @@ public class XrcSnapshotGuardTest {
     }
 
     private void writeSnapshotContract(long lastAppliedHeight) throws Exception {
+        writeSnapshotContract(lastAppliedHeight, null, null, null, 0);
+    }
+
+    private void writeSnapshotContract(long lastAppliedHeight, String dbDigest,
+                                       String manifestDigest, String network, int chainId)
+            throws Exception {
         Path snapshotDir = SnapshotManifest.directory(dir.toString());
         Files.createDirectories(snapshotDir);
         Path contractDir = snapshotDir.resolve("CONTRACT");
@@ -126,10 +132,15 @@ public class XrcSnapshotGuardTest {
             XrcContractStore store = new XrcContractStore(source);
             store.putMeta(XrcContractStore.META_LAST_HEIGHT,
                     XrcGasMarket.longToBytes(lastAppliedHeight));
+            if (dbDigest != null) {
+                store.putMeta(XrcContractStore.META_STATE_DIGEST,
+                        org.bouncycastle.util.encoders.Hex.decode(dbDigest));
+            }
         } finally {
             source.close();
         }
-        new SnapshotManifest(SNAPSHOT_HEIGHT, 1234567L, true, lastAppliedHeight).write(snapshotDir);
+        new SnapshotManifest(SNAPSHOT_HEIGHT, 1234567L, true, lastAppliedHeight,
+                network, chainId, manifestDigest).write(snapshotDir);
     }
 
     @Test
@@ -142,6 +153,52 @@ public class XrcSnapshotGuardTest {
         assertEquals(SNAPSHOT_HEIGHT, engine.getLastAppliedHeight());
         assertTrue("the snapshot CONTRACT database must be copied into the live database",
                 Files.isDirectory(dir.resolve("CONTRACT")));
+    }
+
+    @Test
+    public void testSnapshotContractDigestMismatchIsRefused() throws Exception {
+        prepareConfig(true, SNAPSHOT_HEIGHT);
+        writeSnapshotContract(SNAPSHOT_HEIGHT, "11".repeat(32), "22".repeat(32), "devnet",
+                0x5846);
+        Kernel kernel = kernelWithStores();
+
+        try {
+            XrcEngine.create(kernel);
+            fail("a snapshot whose CONTRACT digest does not match its manifest must be refused");
+        } catch (IllegalStateException expected) {
+            Throwable cause = expected.getCause() == null ? expected : expected.getCause();
+            assertTrue(cause.getMessage(), cause.getMessage().contains("digest mismatch"));
+        }
+    }
+
+    @Test
+    public void testSnapshotNetworkMismatchIsRefused() throws Exception {
+        prepareConfig(true, SNAPSHOT_HEIGHT);
+        writeSnapshotContract(SNAPSHOT_HEIGHT, null, null, "testnet", 0x5846);
+        Kernel kernel = kernelWithStores();
+
+        try {
+            XrcEngine.create(kernel);
+            fail("a snapshot from another network must be refused");
+        } catch (IllegalStateException expected) {
+            Throwable cause = expected.getCause() == null ? expected : expected.getCause();
+            assertTrue(cause.getMessage(), cause.getMessage().contains("network mismatch"));
+        }
+    }
+
+    @Test
+    public void testSnapshotChainIdMismatchIsRefused() throws Exception {
+        prepareConfig(true, SNAPSHOT_HEIGHT);
+        writeSnapshotContract(SNAPSHOT_HEIGHT, null, null, "devnet", 22596);
+        Kernel kernel = kernelWithStores();
+
+        try {
+            XrcEngine.create(kernel);
+            fail("a snapshot from another chain id must be refused");
+        } catch (IllegalStateException expected) {
+            Throwable cause = expected.getCause() == null ? expected : expected.getCause();
+            assertTrue(cause.getMessage(), cause.getMessage().contains("chain id mismatch"));
+        }
     }
 
     @Test
