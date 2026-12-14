@@ -27,6 +27,7 @@ package io.xdag.xrc;
 import io.xdag.core.Block;
 import org.apache.tuweni.bytes.Bytes32;
 
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
