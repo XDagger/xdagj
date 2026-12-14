@@ -29,6 +29,7 @@ import io.xdag.config.DevnetConfig;
 import io.xdag.core.Block;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.bytes.MutableBytes32;
 import org.junit.Test;
 
 import java.util.List;
@@ -171,5 +172,33 @@ public class XrcPayloadPoolTest {
         assertEquals(0, pool.size());
         assertEquals(0L, pool.byteSize());
         assertEquals(0, pool.peerCount("peer-a"));
+    }
+
+    @Test
+    public void testPinTableIsBounded() {
+        XrcPayloadPool pool = new XrcPayloadPool(64, 64, 1L << 20, 2);
+        long expiry = System.currentTimeMillis() + 60_000L;
+        Bytes32 first = hash(1);
+        Bytes32 second = hash(2);
+        Bytes32 third = hash(3);
+
+        pool.pin(first, expiry);
+        pool.pin(second, expiry);
+        pool.pin(third, expiry);
+
+        assertEquals(2, pool.pinnedCount());
+        assertFalse("the oldest pin must be evicted when the table is full", pool.isPinned(first));
+        assertTrue(pool.isPinned(second));
+        assertTrue(pool.isPinned(third));
+
+        // Already expired pins are not inserted.
+        pool.pin(first, System.currentTimeMillis() - 1L);
+        assertEquals(2, pool.pinnedCount());
+    }
+
+    private static Bytes32 hash(int value) {
+        MutableBytes32 hash = MutableBytes32.create();
+        hash.set(31, (byte) value);
+        return hash;
     }
 }

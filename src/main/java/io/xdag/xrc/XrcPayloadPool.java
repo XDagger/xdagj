@@ -27,7 +27,6 @@ package io.xdag.xrc;
 import io.xdag.core.Block;
 import org.apache.tuweni.bytes.Bytes32;
 
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -65,9 +64,13 @@ public final class XrcPayloadPool {
 
     private static final long DEFAULT_PIN_MILLIS = 60_000L;
 
+    /** Upper bound of the pin table so missing-payload requests cannot grow memory forever. */
+    public static final int DEFAULT_MAX_PINS = 4096;
+
     private final int capacity;
     private final int perPeerLimit;
     private final long maxBytes;
+    private final int maxPins;
     /** Access ordered so re-insertion and {@link #get} refresh the LRU position. */
     private final LinkedHashMap<Bytes32, Entry> blocks;
     /** Hash to the wall-clock time at which the pin expires. */
@@ -84,14 +87,19 @@ public final class XrcPayloadPool {
     }
 
     public XrcPayloadPool(int capacity, int perPeerLimit, long maxBytes) {
-        if (capacity <= 0 || perPeerLimit <= 0 || maxBytes <= 0) {
+        this(capacity, perPeerLimit, maxBytes, DEFAULT_MAX_PINS);
+    }
+
+    public XrcPayloadPool(int capacity, int perPeerLimit, long maxBytes, int maxPins) {
+        if (capacity <= 0 || perPeerLimit <= 0 || maxBytes <= 0 || maxPins <= 0) {
             throw new IllegalArgumentException("capacity, per-peer limit and byte budget must be positive");
         }
         this.capacity = capacity;
         this.perPeerLimit = Math.min(perPeerLimit, capacity);
         this.maxBytes = maxBytes;
+        this.maxPins = maxPins;
         this.blocks = new LinkedHashMap<>(Math.min(capacity, 1024), 0.75f, true);
-        this.pins = new HashMap<>();
+        this.pins = new LinkedHashMap<>();
     }
 
     /**
@@ -169,8 +177,36 @@ public final class XrcPayloadPool {
      * not prevent TTL cleanup forever.
      */
     public synchronized void pin(Bytes32 hashLow, long expiresAtMillis) {
-        if (hashLow != null) {
+        if (hashLow == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (expiresAtMillis <= now) {
+            pins.remove(hashLow);
+            return;
+        }
+        purgeExpiredPins(now);
+        if (pins.containsKey(hashLow)) {
             pins.put(hashLow, expiresAtMillis);
+            return;
+        }
+        while (pins.size() >= maxPins) {
+            Iterator<Map.Entry<Bytes32, Long>> iterator = pins.entrySet().iterator();
+            if (!iterator.hasNext()) {
+                break;
+            }
+            iterator.next();
+            iterator.remove();
+        }
+        pins.put(hashLow, expiresAtMillis);
+    }
+
+    private void purgeExpiredPins(long now) {
+        Iterator<Map.Entry<Bytes32, Long>> iterator = pins.entrySet().iterator();
+        while (iterator.hasNext()) {
+            if (iterator.next().getValue() <= now) {
+                iterator.remove();
+            }
         }
     }
 
@@ -193,6 +229,12 @@ public final class XrcPayloadPool {
             return false;
         }
         return true;
+    }
+
+    /** Number of entries currently held in the bounded pin table. */
+    public synchronized int pinnedCount() {
+        purgeExpiredPins(System.currentTimeMillis());
+        return pins.size();
     }
 
     public synchronized int size() {
