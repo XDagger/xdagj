@@ -169,15 +169,17 @@ usage: ./xdag.sh [options]
     --changepassword                  change wallet password
     --convertoldwallet <filename>     convert xdag old wallet.dat to private key hex
     --dumpprivatekey <address>        print hex key
-    --enablesnapshot <snapshottime>   the parameter snapshottime uses hexadecimal
+    --enablesnapshot <isSnapshotJ> <snapshotheight> <snapshottime>
+                                      enable snapshot; snapshottime uses hexadecimal
     --help                            print help
     --importmnemonic <mnemonic>       import HDWallet mnemonic
     --importprivatekey <key>          import hex key
-    --loadsnapshot <filename>         load snapshot
     --makesnapshot <covertuint>       make snapshot
-    --password <password>             wallet password
     --version                         show version
 ```
+
+出于安全考虑不接受 `--password`：命令行参数对其他用户可见。请设置
+`XDAGJ_WALLET_PASSWORD` 或在交互提示中输入密码。
 
 ### 版本
 
@@ -185,7 +187,7 @@ usage: ./xdag.sh [options]
 
 ```shell
 xdager@localhost xdag_full_node % ./xdag.sh --version
-0.6.5
+1.0.0
 ```
 
 ## 智能合约（XRC，v1.0.0+）

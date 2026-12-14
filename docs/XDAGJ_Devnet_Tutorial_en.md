@@ -64,8 +64,8 @@
   ```shell
   $mkdir run 
 
-  #Please copy xdag-devnet.conf, xdag.sh & xdagj-0.8.0-executable.jar into /run
-  # xdag-devnet.conf is in /src-main-resources; xdag.sh is in /script; xdagj-0.8.0-executable.jar is in /target
+  #Please copy xdag-devnet.conf, xdag.sh & xdagj-1.0.0-executable.jar into /run
+  # xdag-devnet.conf is in /src-main-resources; xdag.sh is in /script; xdagj-1.0.0-executable.jar is in /target
 
   $cd run
   $sh xdag.sh -d
@@ -111,7 +111,7 @@ node.libp2p.privkey = 0x0802122074ca7d1380b2c407be6878669ebb5c7a2ee751bb18198f1a
 node.libp2p.bootnode = enr:-Iu4QPY6bYDC0PaafEwhgg_6yTcx0GAGbSARYqehJKEkyOmxX6SNZMyMMdkmDw9bAvYN9m2LrqIsPSd-bUqff0tsHYABgmlkgnY0gmlwhH8AAAGJc2VjcDI1NmsxoQJ2EWgMpl6PtyFKMbbOb82Ob-al9NeE3GYB3-K7n4yWwoN0Y3CCJxGDdWRwgicR #The libp2p bootnode used to bind the Full XdagJ Node service
 
 # Node RPC Config
-rpc.enabled = true             #The switch for XdagJ rpc service
+rpc.http.enabled = true        #The switch for XdagJ rpc service
 rpc.http.host = 127.0.0.1      #The ip used to bind the XdagJ rpc service
 rpc.http.port = 10001          #The port used to bind the XdagJ rpc service
 rpc.ws.port = 10002            #The websocket port used to bind the XdagJ rpc service
@@ -152,9 +152,12 @@ Therefore, a wallet password is required to be provided for automatic unlock whe
 
 The following ways are available for automatic wallet unlock which will be applied in sequence:
 
-1. Set `--password` CLI option as your wallet password when starting `xdagj.sh` executable. This is considered as an
-   insecured way as the way will expose your wallet password to all users through process monitor.
-2. Set `XDAGJ_WALLET_PASSWORD` environment variable as your wallet password.
+1. Set the `XDAGJ_WALLET_PASSWORD` environment variable as your wallet password.
+2. If neither the environment variable nor the interactive prompt supplies a password, the node
+   waits for console input.
+
+The `--password` CLI option is rejected because command-line arguments are visible to other users
+through the process table and shell history.
 
 ### Create a systemd service
 

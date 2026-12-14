@@ -73,7 +73,7 @@
 
   ```shell
   cd pool
-  nohup java -jar xdagj-0.8.0-executable.jar > xdagj.log 2>&1 &
+  nohup java -jar xdagj-1.0.0-executable.jar > xdagj.log 2>&1 &
   #等待系统启动完毕，采用telnet接入
   telnet 127.0.0.1:6001
   ```
@@ -116,7 +116,7 @@ node.maxInboundConnectionsPerIp  # 矿池之间允许入站连接数，默认为
 node.whiteIPs                               # 白名单列表，可选。在该列表内的 ip 才允许被连接
 
 # Node RPC Config
-rpc.enabled              # 是否开启 RPC 功能，默认为 true
+rpc.http.enabled         # 是否开启 RPC 功能，默认为 true
 rpc.http.host            # rpc 地址，默认为 127.0.0.1
 rpc.http.port            # rpc http 端口，默认为 10001
 rpc.ws.port             # rpc websocket 端口，默认为 10002

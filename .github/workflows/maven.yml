@@ -30,4 +30,16 @@ jobs:
           cache: 'maven'
 
       - name: Build with Maven
-        run: mvn clean package
+        run: mvn -B -ntp clean package
+
+      - name: Generate release checksums
+        run: sh script/release-checksums.sh
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: xdagj-release
+          path: |
+            target/xdagj-*-executable.jar
+            target/xdagj-*-distribution.zip
+            target/SHA256SUMS

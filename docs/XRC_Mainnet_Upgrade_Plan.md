@@ -104,9 +104,9 @@ Notes:
 
 1. The height must be significantly later than the latest snapshot height (`snapshotHeight`), otherwise
    a new node starting from a snapshot cannot replay contract state. `H ≥ snapshotHeight + 50,000` is
-   recommended. Note that the v1.0.0 snapshot tool **does not include** the `CONTRACT` database: do not
-   use the old snapshot tool to make a network-wide snapshot after the activation height unless the
-   `CONTRACT` directory is copied as well.
+   recommended. The v1.0.0 snapshot tool includes the `CONTRACT` database, and the manifest records the
+   network, XRC chain id and contract state digest; startup refuses a snapshot from another network or
+   with a different contract state.
 2. Once announced, the height **must not be changed**; if a postponement is needed, only a new hard fork
    height can be published, with secondary coordination completed before the original height.
 3. Testnet can first set `activationHeight = 0` (already configured); the mainnet release configuration

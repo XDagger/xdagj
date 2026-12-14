@@ -8,14 +8,14 @@ Group=xdagj
 Type=simple
 Restart=on-failure
 
-# For Mainnet node
-# ExecStart=/usr/local/xdagj/xdag.sh
+# For Mainnet node (default)
+ExecStart=/usr/local/xdagj/xdag.sh
 
 # For Testnet node
-# ExecStart=/usr/local/xdagj/xdagj.sh -t
+# ExecStart=/usr/local/xdagj/xdag.sh -t
 
-# For Devtnet node(Default)
-ExecStart=/usr/local/xdagj/xdagj.sh -d
+# For Devnet node
+# ExecStart=/usr/local/xdagj/xdag.sh -d
 
 # XDAGJ_WALLET_PASSWORD environment variable is required to automatically unlock your wallet.data file.
 # Please ensure sure that the access permission of this service unit file is properly configured when you put your password here.

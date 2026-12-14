@@ -253,8 +253,9 @@ contractAddress20 = keccak256(rlp([sender20, txNonce]))[12:]
      一起持久化，写 receipt，更新状态摘要；
    - 失败（revert / out-of-gas）：不写合约状态，但持久化已消耗的 gas 支付并写失败 receipt；
      不合格交易（出价低于 base fee、主块 gas 超限、固有 gas 或余额不足）失败且不收取 gas 费。
-3. 主链重组：`unApplyBlock` 调用 `XrcEngine.revert(txBlock)`，按 journal 逆序恢复每个被改动
-   key 的前像、恢复余额、恢复状态摘要，删除 receipt。
+3. 主链重组：`unApplyBlock` 对已应用的 XRC 交易调用 `XrcEngine.revert(txBlock)`。有状态变化的
+   交易按 journal 逆序恢复每个被改动 key 的前像、余额和状态摘要，并删除 receipt；没有状态变化的
+   失败交易只删除 receipt；其他区块没有 journal，回滚时忽略。
 4. 幂等性：同一交易区块在一条主链上只执行一次（`BI_MAIN_REF` 保护）；重组后重新应用会重新执行。
 
 ### 8.1 状态布局（`CONTRACT` 数据库）
@@ -321,15 +322,17 @@ EVM 规格固定为 **Byzantium + Constantinople 扩展**（`CREATE2`、`SHL/SHR
    `GET_BLOCK`；
 5. 发送方余额 >= `value + gasLimit * gasPrice`，执行时 `gasPrice >= baseFee`。
 
-准入阶段不会把 payload 区块写入区块库；它们只进入有界 payload 池，直到交易被主块应用时才持久化。
-该池同时限制区块数与字节数，为每个对等节点设置配额，并对已知交易引用的 payload 链固定 60 秒。
-一个主块最多包含 256 个 payload 分块，单个发送者最多 128 个。已提升的 payload 链会一直跟踪到
-交易被主块应用；若交易区块已不存在，则在 512 个区块后连同其 payload 区块一起回收；若交易区块
+payload 区块到达时不会写入区块库；它们只进入有界 payload 池，直到有效交易引用该链时才持久化。
+提升是原子的：必须所有分块都可用才开始写入，且完整链未持久化成功就不会保存交易区块。该池同时
+限制区块数、字节数与固定表项数，为每个对等节点设置配额，并对已知交易引用的 payload 链固定
+60 秒。一个主块最多包含 256 个 payload 分块，单个发送者最多 128 个；已提升的 payload 链会一直
+跟踪到交易被主块应用；若交易区块已不存在，则在 512 个区块后连同其 payload 区块一起回收；若交易区块
 仍在，则停止跟踪但保留其数据。
 
-当合约状态不再可信（undo journal 或 gas digest 缺失、journal 无法恢复、回滚失败）时，引擎会写入
-持久化的 `stateCorrupted` 标记，拒绝区块导入、停止出块、禁用 XRC RPC，并在节点从干净快照重新同步
-之前拒绝再次启动。
+当合约状态不再可信（成功或付费交易的 undo journal 缺失、gas digest 缺失、journal 无法恢复、应用时
+payload 数据缺失、应用时引用区块缺失、回滚或提交失败）时，引擎会写入持久化的 `stateCorrupted`
+标记，拒绝区块导入、停止出块、禁用 XRC RPC，并在节点从干净快照重新同步之前拒绝再次启动。普通
+区块、payload 区块以及没有状态变化的失败交易没有 journal，回滚时忽略。
 
 ### 8.5 状态增长、存储押金与归档模式
 
@@ -469,27 +472,26 @@ service.submit(call);
 2. **gas 市场状态与重组窗口**：每主块 gas 用量与下一 base fee 在主块完成时混入状态摘要，并可在
    重组时恢复。journal 保留 256 个主块，receipt 保留 8,192 个主块。超过 journal 窗口的重组会在
    任何 unwind 之前被拒绝；恢复需要重新同步或使用一致的快照。
-3. **矿工打包尚未感知 gas 预算**：orphan 池按最大 gas 出价排序，但矿工仍可能打包超过主块 gas 预算的
-   交易；超出部分会确定性失败且不收取 gas 费。矿工在构造主块时应参考 `xdag_gasPrice` 与剩余 gas。
+3. **矿工打包预算**：orphan 池按有效 tip 排序，并在主块 gas 预算以及每区块/每发送者 payload 预算内
+   打包；装不下的交易留在队列中等待下一个区块。该选择不是完整的费用市场拍卖。
 4. **合约大小上限 26 KB（64 区块）**：`xrc.maxPayloadChunks` 可下调，不能超过协议常量 64；
    更复杂的合约可用代理模式（Proxy）拆分实现。
 5. **旧节点硬分叉**：未升级节点无法处理 payload 区块，激活后会停止跟随主链。
-6. **快照兼容**：激活高度必须晚于快照高度；激活前不存在合约交易，因此从激活前的快照启动时
-   `CONTRACT` 库为空是正确的。**v1.0.0 的快照工具尚不包含 `CONTRACT` 库**：激活后制作的快照
-   不包含合约状态，必须手工复制 `CONTRACT` 目录，或在后续版本中使用支持合约状态的快照工具。
-   生产环境建议只在激活高度之前制作快照，之后依靠完整区块重放。
+6. **快照兼容**：v1.0.0 的快照工具包含 `CONTRACT` 库，manifest 记录网络、XRC chain id 和合约状态
+   摘要；启动时若合约库缺失、落后于快照高度或摘要不一致都会拒绝。激活前的快照中 `CONTRACT` 库为
+   空是正常的，但要求激活高度高于快照高度。
 7. **单条 payload 链**：一笔交易只允许一个链头；批量合约调用需拆成多笔交易。
 8. **EVM 版本固定**：暂不支持 London/Berlin 之后的 opcode 与费用规则；升级需硬分叉。
 9. **崩溃一致性**：合约状态库使用 RocksDB WriteBatch；余额库与合约库不在同一事务中，极端断电
-   窗口依赖 journal 前像恢复。每笔合约交易与进行中的主块 gas 记录原子写入，启动时恢复。持久化的
-   gas 市场高度一旦出现缺口即视为致命错误，不会用零 gas 区块填补。回滚失败，或待恢复 journal 的新旧
-   摘要都与当前摘要不匹配时，会设置持久的 `stateCorrupted` 标志，节点拒绝继续执行合约直到重新同步。
+   窗口依赖 journal 前像恢复。`beginBlock` 开始时就记录进行中的主块，因此空块在 `finishBlock` 前
+   崩溃也能以零 gas 恢复，不会留下致命的 gas 市场高度缺口。持久化的 gas 市场高度一旦出现缺口即
+   视为致命错误，不会用零 gas 区块填补。回滚失败、状态提交失败，或待恢复 journal 的新旧摘要都与
+   当前摘要不匹配时，会设置持久的 `stateCorrupted` 标志，节点拒绝继续执行合约直到重新同步。
 
 ## 14. 未来工作
 
 - 状态根（Merkle-Patricia / Verkle）写入主块，实现轻客户端验证；
 - base fee 市场之上的进一步费用策略（例如 priority fee 拍卖）；
-- 矿工按 gas 预算选择交易；
 - ERC-20/721 标准注册表与浏览器索引；
 - 合约事件索引（logs 目前存放在 receipt 中，可另建按地址/主题的索引库）；
 - 跨链桥、Oracle（对应 README 的 Prosperity 阶段）。
@@ -539,8 +541,8 @@ xdag> xrc receipt <txHash hex>
   10,000,000 gas，单主块最多应用 30,000,000 gas，intrinsic gas 含每 payload 字节 68 gas。出价不得
   低于主块 base fee；base fee 部分销毁，只有小费支付给矿工。
 - **Payload 提交顺序**：序列化信封，切分为最多 64 个区块，先提交 payload 区块（参考实现按尾→头
-  顺序），再提交引用链头的交易区块。payload 只进入有界池，直到主块应用交易时才持久化，因此提交方
-  在此之前必须保持其可用。
+  顺序），再提交引用链头的交易区块。payload 只进入有界池，直到交易准入时才持久化；准入会原子地
+  提升整条链，否则拒绝该交易。
 - **回执确认**：轮询 `xdag_getXrcReceipt(txHash)` 直到 `found = true`。回执包含 `success`、
   `gasUsed`、`gasPrice`、`feePaid`、`feeBurned`、`minerFee`、`returnData`、`logs`、`error`。
   回滚交易在该区块内即最终确定，但保留返回数据与 logs 供诊断；确认深度由接入方自行决定。

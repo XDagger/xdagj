@@ -281,8 +281,11 @@ contractAddress20 = keccak256(rlp([sender20, txNonce]))[12:]
    - failure (revert / out-of-gas): write no contract state, but persist the consumed gas payment and
      a failed receipt; an ineligible transaction (bid below the base fee, block gas overflow,
      intrinsic-cost or balance failure) fails without a gas charge.
-3. Main chain reorg: `unApplyBlock` calls `XrcEngine.revert(txBlock)`, restoring the pre-image of every
-   modified key, the balances and the state digest in reverse journal order, and deletes the receipt.
+3. Main chain reorg: `unApplyBlock` calls `XrcEngine.revert(txBlock)` for applied XRC transactions.
+   For a transaction with state changes it restores the pre-image of every modified key, the
+   balances and the state digest in reverse journal order, and deletes the receipt. A failed
+   transaction with no state change only deletes its receipt; other blocks carry no journal and
+   are ignored.
 4. Idempotency: the same transaction block is executed only once on a main chain (guarded by
    `BI_MAIN_REF`); after a reorg, re-applying it executes it again.
 
@@ -355,19 +358,23 @@ Before a transaction can enter the chain, the node checks:
    unsigned junk is rejected instead of triggering a `GET_BLOCK`;
 5. sender balance >= `value + gasLimit * gasPrice`, and `gasPrice >= baseFee` at execution.
 
-Payload blocks are not written to the block store at admission; they stay in the bounded payload
-pool and are persisted only when the transaction is applied by a main block. The pool is bounded
-in blocks and bytes, gives every peer a quota, and pins chains referenced by a transaction the
-node already knows for 60 seconds. One main block may include at most 256 payload chunks and a
-single sender at most 128 chunks. Promoted chains are tracked until their transaction is applied;
-a chain whose transaction block is no longer available is reclaimed together with its payload
-blocks after 512 blocks, while a chain whose transaction is still stored stops being tracked but
-keeps its data.
+Payload blocks are not written to the block store while they arrive; they stay in the bounded
+payload pool and are persisted when a valid transaction references the chain. Promotion is atomic:
+all chunks must be available before any are written, and the transaction block is not stored unless
+its complete chain was persisted. The pool is bounded in blocks, bytes and pins, gives every peer a
+quota, and pins chains referenced by a transaction the node already knows for 60 seconds. One main
+block may include at most 256 payload chunks and a single sender at most 128 chunks. Promoted chains
+are tracked until their transaction is applied; a chain whose transaction block is no longer
+available is reclaimed together with its payload blocks after 512 blocks, while a chain whose
+transaction is still stored stops being tracked but keeps its data.
 
-If contract state can no longer be trusted (a missing undo journal or gas digest, an unrecoverable
-journal, or a failed rollback), the engine writes a persistent `stateCorrupted` marker, rejects
-block import, stops block production, disables the XRC RPC methods, and refuses to start again
-until the node is resynced from a clean snapshot.
+If contract state can no longer be trusted (a missing undo journal for a successful or fee-paying
+transaction, a missing gas digest, an unrecoverable journal, missing payload data at apply time, a
+missing referenced block during apply, or a failed rollback/commit), the engine writes a persistent
+`stateCorrupted` marker, rejects block import, stops block production, disables the XRC RPC methods,
+and refuses to start again until the node is resynced from a clean snapshot. Ordinary blocks, payload
+blocks and failed transactions that made no state change carry no journal and are ignored during
+unwind.
 
 ### 8.5 State growth, storage deposits and archive mode
 
@@ -529,38 +536,35 @@ Read-only query: `kernel.getXrcEngine().call(from20, to20, data, gas, value, fal
    the state digest at block finish and restored on reorg. Journals are retained for 256 main blocks
    and receipts for 8,192. A reorg deeper than the journal window is rejected before any unwind;
    recovering from it requires a resync or a consistent snapshot.
-3. **Miner packing is not gas-aware yet**: the orphan pool orders transactions by their maximum gas
-   bid, but a miner may still pack more gas than the block budget; the excess transactions fail
-   deterministically without a gas charge. Miners should track `xdag_gasPrice` and the remaining block
-   gas when building blocks.
+3. **Miner packing budgets**: the orphan pool orders transactions by the effective tip and packs
+   them within the block gas budget and the per-block/per-sender payload budgets. A transaction that
+   does not fit stays queued for the next block; selection is not a full fee-market auction.
 4. **Contract size cap of 26 KB (64 blocks)**: `xrc.maxPayloadChunks` can be lowered but cannot exceed
    the protocol constant 64; more complex contracts can be split using a proxy pattern.
 5. **Hard fork for old nodes**: unupgraded nodes cannot process payload blocks and stop following the
    main chain after activation.
-6. **Snapshot compatibility**: the activation height must be later than the snapshot height; there are
-   no contract transactions before activation, so an empty `CONTRACT` database is correct when starting
-   from a pre-activation snapshot. **The v1.0.0 snapshot tool does not include the `CONTRACT` database
-   yet**: a snapshot taken after activation does not contain contract state, so the `CONTRACT` directory
-   must be copied by hand, or a snapshot tool that supports contract state must be used in a later
-   version. In production it is recommended to take snapshots only before the activation height and to
-   rely on full block replay afterwards.
+6. **Snapshot compatibility**: the v1.0.0 snapshot tool includes the `CONTRACT` database, and the
+   manifest records the network, XRC chain id and contract state digest. Startup refuses a snapshot
+   whose contract database is missing, behind the snapshot height, or has a different digest. A
+   pre-activation snapshot legitimately contains an empty `CONTRACT` database and requires an
+   activation height above the snapshot height.
 7. **Single payload chain**: a transaction allows only one chain head; batched contract calls must be
    split into multiple transactions.
 8. **Fixed EVM version**: opcodes and fee rules after London/Berlin are not supported for now;
    upgrading requires a hard fork.
 9. **Crash consistency**: the contract state database uses a RocksDB WriteBatch; the balance database
    and the contract database are not in the same transaction, so extreme power-loss windows rely on
-   journal pre-image recovery. An in-progress per-block gas record is written atomically with each contract
-   transaction and recovered at startup. A gap in the persisted gas-market heights is fatal instead
-   of being backfilled with invented zero-gas blocks. A rollback failure, or a pending journal that
-   matches neither its old nor its new digest, sets a persistent `stateCorrupted` flag so the node
-   refuses further contract execution until it is resynced.
+   journal pre-image recovery. An in-progress main block is recorded when `beginBlock` starts, so a
+   crash after an empty block and before `finishBlock` is recovered with zero gas instead of leaving
+   a fatal height gap. A gap in the persisted gas-market heights is fatal instead of being backfilled
+   with invented zero-gas blocks. A rollback failure, a state commit failure, or a pending journal
+   that matches neither its old nor its new digest sets a persistent `stateCorrupted` flag so the
+   node refuses further contract execution until it is resynced.
 
 ## 14. Future work
 
 - Write a state root (Merkle-Patricia / Verkle) into the main block to enable light-client verification;
 - Further fee policies on top of the base-fee market (e.g. priority-fee auctions);
-- Gas-aware miner transaction selection;
 - ERC-20/721 standard registry and explorer indexing;
 - Contract event indexing (logs are currently stored in receipts; a separate index database keyed by
   address/topic can be built);
@@ -615,8 +619,8 @@ Checklist for wallets, explorers, pools and SDKs:
   is burned and only the tip is paid to the miner.
 - **Payload submission order**: serialize the envelope, split it into at most 64 chunks, submit the
   payload blocks (the reference implementation sends the tail first), then the transaction block
-  that references the chain head. Payloads stay in the bounded pool and are persisted only when a
-  main block applies the transaction, so the submitter must keep them available until then.
+  that references the chain head. Payloads stay in the bounded pool until the transaction is
+  admitted; admission promotes the whole chain atomically, or the transaction is rejected.
 - **Receipt confirmation**: poll `xdag_getXrcReceipt(txHash)` until `found = true`. The receipt
   carries `success`, `gasUsed`, `gasPrice`, `feePaid`, `feeBurned`, `minerFee`, `returnData`,
   `logs` and `error`. A reverted transaction is final for that block but keeps its return data and

@@ -169,15 +169,17 @@ usage: ./xdag.sh [options]
     --changepassword                  change wallet password
     --convertoldwallet <filename>     convert xdag old wallet.dat to private key hex
     --dumpprivatekey <address>        print hex key
-    --enablesnapshot <snapshottime>   the parameter snapshottime uses hexadecimal
+    --enablesnapshot <isSnapshotJ> <snapshotheight> <snapshottime>
+                                      enable snapshot; snapshottime uses hexadecimal
     --help                            print help
     --importmnemonic <mnemonic>       import HDWallet mnemonic
     --importprivatekey <key>          import hex key
-    --loadsnapshot <filename>         load snapshot
     --makesnapshot <covertuint>       make snapshot
-    --password <password>             wallet password
     --version                         show version
 ```
+
+`--password` is intentionally not accepted: command-line arguments are visible to other users.
+Set `XDAGJ_WALLET_PASSWORD` or enter the password at the interactive prompt.
 
 ### Version
 
@@ -185,7 +187,7 @@ This command is used to display the xdagj version number.
 
 ```shell
 xdager@localhost xdag_full_node % ./xdag.sh --version
-0.6.5
+1.0.0
 ```
 
 ## Smart contracts (XRC, v1.0.0+)

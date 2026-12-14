@@ -23,14 +23,19 @@
   never lose precision.
 - **Reorg safe**: every applied contract transaction writes an undo journal and a chained state
   digest; main-chain unwinding restores contract accounts, storage, balances and the digest.
+- **Snapshot-safe**: the snapshot tool copies the `CONTRACT` database and records the network,
+  XRC chain id and contract state digest in the manifest; a stale or mismatched snapshot is refused
+  at startup.
 - **RPC and CLI**: read-only calls, storage/code/account queries, receipts with logs, gas
   estimation and personal deploy/call methods; `xrc` command group in the CLI wallet.
 - **Deterministic failure handling**: revert, out-of-gas and insufficient balance produce a failed
   receipt and leave contract state unchanged, while the consumed gas is still charged.
 - **Security hardening from the XRC/Gas audit**: strict admission of XRC remarks, zero ledger value
   links, a bounded payload memory pool, base-fee burning, EIP-161 dead-account gas, safe CREATE
-  semantics, RPC compute limits, journal/receipt retention and state-corruption protection. See
-  [XRC_Security_Audit_Remediation.md](XRC_Security_Audit_Remediation.md).
+  semantics, RPC compute limits, journal/receipt retention and state-corruption protection.
+- **Release hardening**: unsupported EVM opcodes are rejected deterministically, ordinary chain
+  unwinds no longer poison contract state, payload promotion is atomic, empty-block crash recovery
+  restores the gas market, and contract state write failures fail stop.
 
 ## Compatibility
 
@@ -82,7 +87,7 @@ xdag> xrc receipt <txHash>
 
 ## Tests
 
-- 553 automated tests pass (`mvn -o test`), including:
+- 692 automated tests pass (`mvn -o test`), including:
   - the ported EVM opcode/precompile/transaction test suites (276 tests);
   - XRC envelope, payload chain, address derivation and unit tests;
   - end-to-end integration: deploy, call, storage, revert, out-of-gas, reorg rollback, journal
@@ -93,14 +98,14 @@ xdag> xrc receipt <txHash>
 - The state digest is not a consensus block-header state root (auditing aid only).
 - Undo journals are retained for 256 main blocks and receipts for 8,192; a deeper reorg requires a
   resync or a consistent snapshot.
-- Miner transaction selection is ordered by the maximum gas bid but is not yet block-gas-aware;
-  ineligible transactions fail without a gas charge.
+- Miner selection uses the effective tip and the gas/payload budgets, but it is not a full
+  fee-market scheduler; a transaction that does not fit the remaining block budget stays queued.
 - The local pending nonce advances at submission; if a transaction is never mined the wallet can have
   a nonce gap and should rebuild from the on-chain executed nonce.
 - Unsigned payload blocks are kept in a bounded memory pool and only promoted when a valid
   transaction references them; a long-delayed transaction may need its payload chain rebroadcast.
 - Payload is limited to 64 chained blocks (26 KB) per transaction.
 - Pre-1.0.0 nodes cannot follow the chain after activation.
-- The snapshot tool does not include the `CONTRACT` database yet; use pre-activation snapshots or
-  copy the database manually.
+- There is no Ethereum-compatible JSON-RPC gateway or standalone log index; dApps use the
+  `xdag_*` methods and receipts (retained for 8,192 main blocks).
 - Execution is single threaded inside block application; the 10,000,000 gas cap bounds the work.
