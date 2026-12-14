@@ -347,6 +347,43 @@ public class XrcIntegrationTest {
         assertNull(engine.getReceipt(call.getTransactionBlock().getHashLow()));
         // the ledger must be restored as well (the transaction input was refunded on unwind)
         assertEquals(balanceBefore, addressStore.getBalanceRaw(sender20.toArray()));
+        assertFalse("unwinding ordinary chain blocks must not poison the contract engine",
+                engine.isStateCorrupted());
+    }
+
+    @Test
+    public void testRevertIgnoresBlocksThatAreNotXrcTransactions() throws Exception {
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray(), XAmount.ZERO);
+        Block main = connectAndApply(deploy);
+        Bytes32 digestBefore = engine.getStateDigest();
+
+        // Reverting a main block, a payload block or an ordinary link block is part of every
+        // reorganization. None of them owns contract state and none may mark the engine corrupt.
+        engine.revert(main);
+        engine.revert(deploy.getPayloadBlocks().get(0));
+
+        assertFalse(engine.isStateCorrupted());
+        assertEquals(digestBefore, engine.getStateDigest());
+        assertNotNull(engine.getReceipt(deploy.getTransactionBlock().getHashLow()));
+    }
+
+    @Test
+    public void testRevertOfFailedTransactionWithoutJournalRemovesItsReceipt() throws Exception {
+        XrcService.Submission submission = service.deploy(key, UInt64.ONE, 1_000_000, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray(), XAmount.ZERO);
+        Block tx = submission.getTransactionBlock();
+        XrcReceipt receipt = new XrcReceipt(tx.getHashLow().toArray(), new byte[32], 1,
+                sender20.toArray(), Bytes.EMPTY.toArray(), XrcOp.CREATE, false, 0, 0, 0, 0, 0, 0,
+                Bytes.EMPTY, new ArrayList<>(), "rejected before execution");
+        engine.getContractStore().put(
+                XrcContractStore.receiptKey(tx.getHashLow()), receipt.serialize());
+
+        engine.revert(tx);
+
+        assertFalse("a failed transaction with no state change must not be treated as corruption",
+                engine.isStateCorrupted());
+        assertNull(engine.getContractStore().get(XrcContractStore.receiptKey(tx.getHashLow())));
     }
 
 

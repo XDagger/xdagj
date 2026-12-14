@@ -1200,12 +1200,15 @@ public class XrcEngine {
 
     private void revertInternal(Block txBlock) {
         byte[] txHash = txBlock.getHashLow().toArray();
-        byte[] journalBytes = contractStore.get(XrcContractStore.journalKey(Bytes.wrap(txHash)));
+        Bytes32 txHash32 = Bytes32.wrap(txHash);
+        byte[] journalBytes = contractStore.get(XrcContractStore.journalKey(txHash32));
+        byte[] receiptBytes = contractStore.get(XrcContractStore.receiptKey(txHash32));
+        XrcReceipt receipt = receiptBytes == null ? null : XrcReceipt.deserialize(receiptBytes);
         if (journalBytes != null) {
             XrcJournal journal = XrcJournal.deserialize(journalBytes);
             applyUndo(journal);
-            contractStore.delete(XrcContractStore.journalKey(Bytes.wrap(txHash)));
-            contractStore.delete(XrcContractStore.journalIndexKey(journal.getMainHeight(), Bytes.wrap(txHash)));
+            contractStore.delete(XrcContractStore.journalKey(txHash32));
+            contractStore.delete(XrcContractStore.journalIndexKey(journal.getMainHeight(), txHash32));
             byte[] lastJournal = contractStore.getMeta(XrcContractStore.META_LAST_JOURNAL);
             if (lastJournal != null && Arrays.equals(lastJournal, txHash)) {
                 contractStore.delete(XrcContractStore.metaKey(XrcContractStore.META_LAST_JOURNAL));
@@ -1213,14 +1216,33 @@ public class XrcEngine {
             log.debug("Reverted XRC transaction {} at height {}", Bytes32.wrap(txHash).toHexString(),
                     journal.getMainHeight());
         } else {
-            throw new IllegalStateException("missing undo journal for applied XRC transaction "
-                    + Bytes32.wrap(txHash).toHexString());
+            XrcRemark remark = XrcRemark.parse(
+                    txBlock.getInfo() == null ? null : txBlock.getInfo().getRemark());
+            if (remark == null) {
+                // The engine is invoked for every block that is unwound, including main blocks,
+                // link blocks, payload blocks and ordinary transactions. Only an XRC transaction
+                // owns contract state and therefore an undo journal.
+                return;
+            }
+            // A failed transaction with no consumed gas has no state changes and is recorded by
+            // its receipt alone. Everything else that claims to be XRC must own a journal; a
+            // missing one means the database lost a committed or recovered state write.
+            boolean stateChangesExpected = receipt == null || receipt.isSuccess()
+                    || receipt.getFeePaid() > 0;
+            if (stateChangesExpected) {
+                throw new IllegalStateException("missing undo journal for applied XRC transaction "
+                        + txHash32.toHexString());
+            }
+            deleteReceipt(txHash32, receipt);
+            return;
         }
-        byte[] receiptBytes = contractStore.get(XrcContractStore.receiptKey(Bytes.wrap(txHash)));
-        contractStore.delete(XrcContractStore.receiptKey(Bytes.wrap(txHash)));
-        XrcReceipt receipt = XrcReceipt.deserialize(receiptBytes);
+        deleteReceipt(txHash32, receipt);
+    }
+
+    private void deleteReceipt(Bytes32 txHash, XrcReceipt receipt) {
+        contractStore.delete(XrcContractStore.receiptKey(txHash));
         if (receipt != null) {
-            contractStore.delete(XrcContractStore.receiptIndexKey(receipt.getMainHeight(), Bytes.wrap(txHash)));
+            contractStore.delete(XrcContractStore.receiptIndexKey(receipt.getMainHeight(), txHash));
         }
     }
 
