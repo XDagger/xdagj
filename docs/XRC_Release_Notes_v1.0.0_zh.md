@@ -83,7 +83,7 @@ xdag> xrc receipt <txHash>
 ## 测试
 
 - 692 个自动化测试全部通过（`mvn -o test`），包括：
-  - 移植的 EVM opcode/precompile/transaction 测试套件（276 个测试）；
+  - 移植的 EVM opcode/precompile/transaction 测试套件；
   - XRC envelope、payload 链、地址派生以及单元测试；
   - 端到端集成：部署、调用、存储、revert、out-of-gas、重组回滚、journal
     崩溃恢复，以及在 16 个区块的 payload 链上完成一次真实的 6.4 KB ERC-20 部署。

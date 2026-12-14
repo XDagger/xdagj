@@ -88,7 +88,7 @@ xdag> xrc receipt <txHash>
 ## Tests
 
 - 692 automated tests pass (`mvn -o test`), including:
-  - the ported EVM opcode/precompile/transaction test suites (276 tests);
+  - the ported EVM opcode/precompile/transaction test suites;
   - XRC envelope, payload chain, address derivation and unit tests;
   - end-to-end integration: deploy, call, storage, revert, out-of-gas, reorg rollback, journal
     crash recovery, and a real 6.4 KB ERC-20 deployment over a 16-block payload chain.
