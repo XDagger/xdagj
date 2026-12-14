@@ -26,6 +26,7 @@ package io.xdag.evm;
 import static io.xdag.evm.BytecodeCompiler.compile;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import io.xdag.crypto.hash.HashUtils;
 import io.xdag.evm.chainspec.ConstantinopleSpec;
@@ -129,5 +130,23 @@ public class EVMHardeningTest extends TestBase {
         assertTrue(result.isRevert());
         assertEquals(32, result.getReturnData().size());
         assertEquals(BigInteger.ONE, result.getReturnData().toUnsignedBigInteger());
+    }
+
+    @Test
+    public void opcodesFromLaterForksAreInvalidInsteadOfZeroGasNoOps() {
+        // CHAINID (0x46), SELFBALANCE (0x47) and BASEFEE (0x48) exist in the opcode table but
+        // are outside the frozen Byzantium + Constantinople instruction set. They must fail
+        // deterministically; a silent zero-gas no-op would leave the program counter unchanged.
+        for (int code : new int[] {0x46, 0x47, 0x48}) {
+            Program program = new Program(Bytes.of(code), invoke, SPEC);
+            try {
+                evm.step(program);
+                fail("opcode 0x" + Integer.toHexString(code) + " must be rejected");
+            } catch (RuntimeException expected) {
+                assertTrue(expected.getMessage(), expected.getMessage().toLowerCase().contains("invalid"));
+            }
+            assertTrue("the program must be stopped after an invalid opcode", program.isStopped());
+            assertEquals("an invalid opcode consumes all gas", 0L, program.getGasLeft());
+        }
     }
 }

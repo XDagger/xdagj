@@ -133,6 +133,14 @@ public class EVM {
                     if (!spec.eip1014()) {
                         throw ExceptionFactory.invalidOpCode(program.getCurrentOp());
                     }
+                    break;
+                case CHAINID:
+                case SELFBALANCE:
+                case BASEFEE:
+                    // The XRC EVM version is frozen at Byzantium + Constantinople. These opcodes
+                    // were introduced by later forks and must be rejected deterministically
+                    // instead of being executed as zero-gas no-ops.
+                    throw ExceptionFactory.invalidOpCode(program.getCurrentOp());
                 default:
                     break;
             }
@@ -1098,7 +1106,10 @@ public class EVM {
                 }
                 break;
                 default:
-                    break;
+                    // Every opcode that was accepted above must have an execution case. Reaching
+                    // this branch would leave the program counter untouched and loop forever,
+                    // so fail deterministically instead.
+                    throw ExceptionFactory.invalidOpCode(program.getCurrentOp());
             }
 
         } catch (RuntimeException e) {
