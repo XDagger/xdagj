@@ -86,6 +86,27 @@ public class XrcGasMarketTest {
     }
 
     @Test
+    public void emptyBlockIsRecoveredAfterCrashBeforeCommit() {
+        XrcContractStore store = new XrcContractStore(new InMemoryKVSource());
+        XrcGasMarket market = new XrcGasMarket(store, 0);
+        market.initialize();
+
+        // A main block without contract transactions starts and applies, then the process dies
+        // before finishBlock. beginBlock must have recorded the in-progress height.
+        market.beginBlock(1);
+
+        XrcGasMarket reopened = new XrcGasMarket(store, 0);
+        assertEquals("the interrupted empty block must be finalized, not left as a gap", 1L,
+                reopened.initialize());
+        assertEquals(1L, reopened.lastBlockHeight());
+        assertTrue(reopened.hasGasUsed(1));
+        assertEquals(0L, reopened.gasUsedAt(1));
+        assertEquals(XrcGasMarket.nextBaseFee(XrcConstants.INITIAL_BASE_FEE, 0L),
+                reopened.currentBaseFee());
+        reopened.beginBlock(2);
+    }
+
+    @Test
     public void heightGapIsRejectedInsteadOfInventingEmptyBlocks() {
         XrcContractStore store = new XrcContractStore(new InMemoryKVSource());
         XrcGasMarket market = new XrcGasMarket(store, 0);

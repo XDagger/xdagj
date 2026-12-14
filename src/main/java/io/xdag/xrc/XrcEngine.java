@@ -838,6 +838,11 @@ public class XrcEngine {
                             context == null ? gasUsed : context.getGasUsed(), storageDeposit);
                 } catch (Throwable t) {
                     log.error("Failed to persist XRC state for tx {}", Bytes32.wrap(txHash).toHexString(), t);
+                    // The transaction is already part of the main chain. If its state could not
+                    // be committed (or rolled back), the local database may no longer match the
+                    // chain, so stop extending contract state instead of continuing silently.
+                    markCorrupted("Failed to persist XRC state for tx "
+                            + Bytes32.wrap(txHash).toHexString(), t);
                     storeReceipt(receipt);
                     return new XrcExecutionResult(false, gasUsed, evmReceipt.getReturnData(),
                             contract, "state commit failed: " + t.getMessage(), receipt);

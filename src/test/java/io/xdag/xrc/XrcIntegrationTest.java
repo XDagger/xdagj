@@ -45,9 +45,11 @@ import io.xdag.db.rocksdb.AddressStoreImpl;
 import io.xdag.db.rocksdb.BlockStoreImpl;
 import io.xdag.db.rocksdb.DatabaseFactory;
 import io.xdag.db.rocksdb.DatabaseName;
+import io.xdag.db.rocksdb.KVSource;
 import io.xdag.db.rocksdb.OrphanBlockStoreImpl;
 import io.xdag.db.rocksdb.RocksdbFactory;
 import io.xdag.utils.XdagTime;
+import org.apache.commons.lang3.tuple.Pair;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.bytes.MutableBytes32;
@@ -64,7 +66,11 @@ import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 
 import static io.xdag.core.XdagField.FieldType.XDAG_FIELD_OUT;
 import static org.junit.Assert.assertEquals;
@@ -834,6 +840,24 @@ public class XrcIntegrationTest {
         assertTrue(result.getErrorInfo(), result.getErrorInfo().contains("corrupted"));
     }
 
+    @Test
+    public void testStateWriteFailureMarksTheEngineCorrupted() throws Exception {
+        ToggleBatchKVSource failingSource = new ToggleBatchKVSource(engine.getContractStore().getDb());
+        java.lang.reflect.Field storeField = XrcEngine.class.getDeclaredField("contractStore");
+        storeField.setAccessible(true);
+        storeField.set(engine, new XrcContractStore(failingSource));
+
+        XrcService.Submission deploy = service.deploy(key, UInt64.ONE, 1_000_000, 0,
+                Bytes.fromHexString(RETURN42_INIT).toArray(), XAmount.ZERO);
+        // Fail the atomic batch after the main block has already accepted the transaction.
+        failingSource.failBatches = true;
+        connectAndApply(deploy);
+
+        assertTrue("a state commit failure must stop the engine instead of continuing",
+                engine.isStateCorrupted());
+        assertNotNull(engine.getContractStore().getMeta(XrcContractStore.META_STATE_CORRUPTED));
+    }
+
     // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------
@@ -891,5 +915,96 @@ public class XrcIntegrationTest {
         blockchain.setMain(main);
         lastMain = main;
         return main;
+    }
+
+    /**
+     * KV wrapper that lets a test inject a write-batch failure at the exact point where contract
+     * state is committed.
+     */
+    private static final class ToggleBatchKVSource implements KVSource<byte[], byte[]> {
+        private final KVSource<byte[], byte[]> delegate;
+        boolean failBatches;
+
+        private ToggleBatchKVSource(KVSource<byte[], byte[]> delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public String getName() {
+            return delegate.getName();
+        }
+
+        @Override
+        public void setName(String name) {
+            delegate.setName(name);
+        }
+
+        @Override
+        public boolean isAlive() {
+            return delegate.isAlive();
+        }
+
+        @Override
+        public void init() {
+            delegate.init();
+        }
+
+        @Override
+        public void close() {
+            delegate.close();
+        }
+
+        @Override
+        public void reset() {
+            delegate.reset();
+        }
+
+        @Override
+        public void put(byte[] key, byte[] val) {
+            delegate.put(key, val);
+        }
+
+        @Override
+        public byte[] get(byte[] key) {
+            return delegate.get(key);
+        }
+
+        @Override
+        public void delete(byte[] key) {
+            delegate.delete(key);
+        }
+
+        @Override
+        public Set<byte[]> keys() {
+            return delegate.keys();
+        }
+
+        @Override
+        public List<byte[]> prefixKeyLookup(byte[] key) {
+            return delegate.prefixKeyLookup(key);
+        }
+
+        @Override
+        public void fetchPrefix(byte[] key, Function<Pair<byte[], byte[]>, Boolean> func) {
+            delegate.fetchPrefix(key, func);
+        }
+
+        @Override
+        public List<byte[]> prefixValueLookup(byte[] key) {
+            return delegate.prefixValueLookup(key);
+        }
+
+        @Override
+        public List<Pair<byte[], byte[]>> prefixKeyAndValueLookup(byte[] key) {
+            return delegate.prefixKeyAndValueLookup(key);
+        }
+
+        @Override
+        public void writeBatch(Map<byte[], byte[]> puts, Collection<byte[]> deletes) {
+            if (failBatches) {
+                throw new IllegalStateException("injected contract state write failure");
+            }
+            delegate.writeBatch(puts, deletes);
+        }
     }
 }

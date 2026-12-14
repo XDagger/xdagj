@@ -170,8 +170,13 @@ public class XrcGasMarket {
                     + " (next block " + height + "); resync required");
         }
         ensureBaseFee(height);
-        // The pending marker is created by the first contract transaction. A block without
-        // contract transactions has no in-progress state to recover.
+        // Record the block as in progress before any transaction runs. A block without contract
+        // transactions has zero usage, but a crash after applying it and before finishBlock must
+        // still be recoverable instead of leaving a height gap that blocks the next import.
+        Map<byte[], byte[]> puts = new LinkedHashMap<>();
+        puts.put(XrcContractStore.metaKey(META_PENDING_HEIGHT), longToBytes(height));
+        puts.put(XrcContractStore.metaKey(META_PENDING_GAS_USED), longToBytes(0L));
+        store.writeBatch(puts, java.util.List.of());
     }
 
     public static byte[] pendingHeightKey() {
