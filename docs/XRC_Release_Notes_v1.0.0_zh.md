@@ -32,6 +32,17 @@
 - **发布加固**：不支持的 EVM opcode 确定性拒绝，普通主链回滚不再污染合约状态，payload 提升
   原子化，空块崩溃恢复 gas 市场，合约状态写入失败时 fail stop。
 
+## 测试报告修复
+
+- 分片重组不再同时配置 `maximumSize` 与 `maximumWeight`；此前所有 P2P 通道都可能在初始化时
+  失败，导致节点无法组网。
+- 可执行 jar 内置默认网络与日志配置，并从 manifest 读取版本，因此 `java -jar` 可在任意目录
+  启动，`xdag_protocolVersion` 也不会返回空值。
+- `terminate` 现在同时停止管理 telnet 监听，并在 kernel 停止后显式退出 JVM。
+- XRC RPC 对格式错误的合约地址、交易哈希、存储槽、calldata 与 init code 返回 `-32602`；
+  gas 估算遇到合约执行失败时返回 `-32000`。
+- 测试套件使用 `target/` 存放临时数据库，发布说明记录实际测试数量。
+
 ## 兼容性
 
 | | XDAGJ ≤ 0.8.5 | XDAGJ 1.0.0 |
@@ -82,11 +93,14 @@ xdag> xrc receipt <txHash>
 
 ## 测试
 
-- 692 个自动化测试全部通过（`mvn -o test`），包括：
+- 701 个自动化测试全部通过（`mvn -o test`），包括：
   - 移植的 EVM opcode/precompile/transaction 测试套件；
   - XRC envelope、payload 链、地址派生以及单元测试；
   - 端到端集成：部署、调用、存储、revert、out-of-gas、重组回滚、journal
     崩溃恢复，以及在 16 个区块的 payload 链上完成一次真实的 6.4 KB ERC-20 部署。
+
+Surefire 测试进程把临时 RocksDB 数据放在 `target/` 下，并为每个测试类启动独立的 JVM；
+构建文件系统需要预留数 GB 可用空间，容量较小的 `/tmp` tmpfs 不足以运行完整测试套件。
 
 ## 已知限制（v1）
 

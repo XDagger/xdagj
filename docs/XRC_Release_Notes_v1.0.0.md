@@ -37,6 +37,20 @@
   unwinds no longer poison contract state, payload promotion is atomic, empty-block crash recovery
   restores the gas market, and contract state write failures fail stop.
 
+## Test report fixes
+
+- Fragment reassembly no longer configures both `maximumSize` and `maximumWeight`; every P2P
+  channel could previously fail during initialization without setting up a network.
+- The executable jar bundles the default network and logging configuration and reports the version
+  from its manifest, so `java -jar` works from any directory and `xdag_protocolVersion` is not
+  empty.
+- `terminate` also stops the admin telnet listener and explicitly exits the JVM after the kernel
+  stops.
+- XRC RPC returns `-32602` for malformed contract addresses, transaction hashes, storage slots,
+  calldata and init code; gas estimation reports execution failures as `-32000`.
+- The test suite uses `target/` for temporary databases and the release notes record the actual
+  test count.
+
 ## Compatibility
 
 | | XDAGJ ≤ 0.8.5 | XDAGJ 1.0.0 |
@@ -87,11 +101,15 @@ xdag> xrc receipt <txHash>
 
 ## Tests
 
-- 692 automated tests pass (`mvn -o test`), including:
+- 701 automated tests pass (`mvn -o test`), including:
   - the ported EVM opcode/precompile/transaction test suites;
   - XRC envelope, payload chain, address derivation and unit tests;
   - end-to-end integration: deploy, call, storage, revert, out-of-gas, reorg rollback, journal
     crash recovery, and a real 6.4 KB ERC-20 deployment over a 16-block payload chain.
+
+The Surefire test fork keeps temporary RocksDB data under `target/` and runs each test class in a
+fresh JVM; allow several gigabytes of free space on the build filesystem. A small `/tmp` tmpfs is
+not sufficient for the full suite.
 
 ## Known limitations (v1)
 

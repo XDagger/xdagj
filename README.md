@@ -30,6 +30,16 @@ Eclipse Temurin™ 21 Latest Releases(https://adoptium.net/temurin/releases/?ver
 ### Maven 3.9.1 Download
 Apache Maven 3.9.x Latest Releases(https://maven.apache.org/download.cgi)
 
+## Build and test
+
+```bash
+mvn -o clean package
+```
+
+`package` runs the full test suite before building the executable jar and distribution zip. The
+Surefire fork stores its temporary RocksDB databases under `target/`; leave several gigabytes of
+free space on that filesystem. Each test class runs in a fresh JVM so native temporary databases
+are released between classes. A small `/tmp` tmpfs is not sufficient for the complete suite.
 
 ## Installation and usage
 
@@ -225,4 +235,3 @@ External references:
 ## License
 
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2FXDagger%2Fxdagj.svg?type=large)](https://app.fossa.com/projects/git%2Bgithub.com%2FXDagger%2Fxdagj?ref=badge_large)
-

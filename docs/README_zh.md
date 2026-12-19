@@ -7,6 +7,7 @@
 
 ## 目录
   - [系统环境](#系统环境)
+  - [构建与测试](#构建与测试)
   - [安装与用法](#安装与用法)
   - [发展](#发展)
     - [火星计划](#火星计划)
@@ -29,6 +30,15 @@ Eclipse Temurin™ 21 Latest Releases(https://adoptium.net/temurin/releases/)
 ### Maven 3.9.x 下载
 Apache Maven 3.9.x Latest Releases(https://maven.apache.org/download.cgi)
 
+## 构建与测试
+
+```bash
+mvn -o clean package
+```
+
+`package` 会先运行完整测试，再构建可执行 jar 与分发包。Surefire 将临时 RocksDB 数据库放在
+`target/` 下，该文件系统需要预留数 GB 可用空间。每个测试类使用独立的 JVM，以便在测试类结束时
+释放原生临时数据库；容量较小的 `/tmp` tmpfs 不足以运行完整测试。
 
 ## 安装与用法
 
@@ -195,5 +205,3 @@ XDAG：+89Zijf2XsXqbdVK7rdfR4F8+RkHkAPh
 
 
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2FXDagger%2Fxdagj.svg?type=large)](https://app.fossa.com/projects/git%2Bgithub.com%2FXDagger%2Fxdagj?ref=badge_large)
-
-
