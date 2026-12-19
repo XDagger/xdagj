@@ -76,7 +76,26 @@ public class Constants {
 
     public static final String CLIENT_NAME = "xdagj";
 
-    public static final String CLIENT_VERSION = System.getProperty("xdagj.version");
+    /**
+     * The launcher passes the version as a system property. A standalone executable jar has no
+     * launcher, so fall back to the implementation version from its manifest. This keeps
+     * {@code xdag_protocolVersion} and the client id populated for {@code java -jar} and direct
+     * classpath launches.
+     */
+    public static final String CLIENT_VERSION = resolveClientVersion();
+
+    private static String resolveClientVersion() {
+        String version = System.getProperty("xdagj.version");
+        if (version != null && !version.isBlank()) {
+            return version;
+        }
+        Package pkg = Constants.class.getPackage();
+        if (pkg != null && pkg.getImplementationVersion() != null
+                && !pkg.getImplementationVersion().isBlank()) {
+            return pkg.getImplementationVersion();
+        }
+        return "development";
+    }
 
     /**
      * Fork height for sync issue resolution

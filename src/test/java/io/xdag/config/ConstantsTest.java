@@ -25,6 +25,8 @@
 package io.xdag.config;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 
 import io.xdag.core.XUnit;
 
@@ -32,6 +34,12 @@ import org.apache.tuweni.units.bigints.UInt64;
 import org.junit.Test;
 
 public class ConstantsTest {
+
+    @Test
+    public void clientVersionIsAvailableWithoutTheLauncherSystemProperty() {
+        assertNotNull(Constants.CLIENT_VERSION);
+        assertFalse(Constants.CLIENT_VERSION.isBlank());
+    }
 
     @Test
     public void testMainStartAmount() {

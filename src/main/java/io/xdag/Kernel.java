@@ -303,6 +303,12 @@ public class Kernel {
 
         }
         poolAwardManager.stop();
+
+        // The admin listener is a non-daemon thread. Leaving it running keeps the JVM alive after
+        // the terminate command has already stopped the node.
+        if (telnetServer != null) {
+            telnetServer.stop();
+        }
     }
 
     public enum Status {

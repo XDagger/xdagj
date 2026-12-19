@@ -15,14 +15,6 @@
                 <includes>
                     <include>**/*</include>
                 </includes>
-                <excludes>
-                    <!-- Config files that go into dist zips, not inside the fat JAR -->
-                    <exclude>log4j2.xml</exclude>
-                    <exclude>druid.properties</exclude>
-                    <exclude>xdag-devnet.conf</exclude>
-                    <exclude>xdag-testnet.conf</exclude>
-                    <exclude>xdag-mainnet.conf</exclude>
-                </excludes>
             </fileSet>
             <!-- LICENSE file -->
             <fileSet>
@@ -68,4 +60,4 @@
                 </unpackOptions>
             </dependencySet>
         </dependencySets>
-    </assembly> 
+    </assembly>

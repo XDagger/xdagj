@@ -95,7 +95,7 @@ public final class XrcConstants {
      */
     public static final long INITIAL_BASE_FEE = 200L;
 
-    /** The base fee may fall to zero when blocks stay below the target. */
+    /** The base fee decays when blocks stay below the target but never falls below this floor. */
     public static final long MIN_BASE_FEE = 100L;
 
     /** Upper bound of the base fee to keep fee arithmetic inside a signed 64 bit value. */

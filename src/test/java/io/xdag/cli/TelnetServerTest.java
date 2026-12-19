@@ -23,6 +23,67 @@
  */
 package io.xdag.cli;
 
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import io.xdag.Kernel;
+import io.xdag.config.DevnetConfig;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import org.junit.Test;
+
 public class TelnetServerTest {
 
+    @Test(timeout = 20000)
+    public void startAndStopReleaseAdminPort() throws Exception {
+        int port = findFreePort();
+        DevnetConfig config = new DevnetConfig();
+        config.setAdminTelnetIp("127.0.0.1");
+        config.setAdminTelnetPort(port);
+        config.setAdminTelnetPassword("test");
+        Kernel kernel = mock(Kernel.class);
+        when(kernel.getConfig()).thenReturn(config);
+
+        TelnetServer server = new TelnetServer(kernel);
+        server.start();
+        try {
+            waitForPort(port, false);
+            assertFalse("the configured admin port must be listening", isPortAvailable(port));
+        } finally {
+            server.stop();
+        }
+
+        assertFalse(server.isRunning());
+        waitForPort(port, true);
+        assertTrue("stopping the admin server must release its port", isPortAvailable(port));
+    }
+
+    private static void waitForPort(int port, boolean available) throws InterruptedException {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (System.nanoTime() < deadline) {
+            if (isPortAvailable(port) == available) {
+                return;
+            }
+            Thread.sleep(50);
+        }
+    }
+
+    private static boolean isPortAvailable(int port) {
+        try (ServerSocket socket = new ServerSocket()) {
+            socket.setReuseAddress(true);
+            socket.bind(new InetSocketAddress("127.0.0.1", port));
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static int findFreePort() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        }
+    }
 }

@@ -631,7 +631,14 @@ public class Shell extends JlineCommandRegistry implements CommandRegistry, Teln
                 return;
             }
             commands.stop();
-            println("Stop.");
+            try {
+                println("Stop.");
+            } finally {
+                // The command is documented as stopping both the daemon and this program. The
+                // telnet connection thread can otherwise stay blocked in the shell reader after
+                // the server is stopped and keep the JVM alive.
+                System.exit(0);
+            }
         } catch (Exception e) {
             saveException(e);
         }
