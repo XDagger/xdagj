@@ -79,6 +79,9 @@ rpc.http.corsOrigins = https://wallet.example.com   # empty = no cross-origin ac
 - Without `rpc.auth.token`, requests are only accepted on a loopback bind. Binding a non-loopback
   address without TLS and a token makes the node refuse to start the RPC server.
 - Internal errors return a generic `Internal error` message; details stay in the node log.
+- Malformed contract addresses, transaction hashes, storage slots, calldata and init code return
+  `-32602` invalid params. If `xdag_estimateContractGas` cannot complete because contract
+  execution fails, it returns `-32000` with the execution reason.
 - `xdag_getStatus` also reports `burnedSupply` (gas base fees destroyed by the contract engine).
 
 Examples:

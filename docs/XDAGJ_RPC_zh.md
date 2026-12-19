@@ -74,6 +74,8 @@ rpc.http.corsOrigins = https://wallet.example.com   # 留空表示禁止跨域�
 
 - 未配置 `rpc.auth.token` 时只允许回环地址访问。绑定非回环地址却未启用 TLS 和令牌时，节点会拒绝启动 RPC 服务。
 - 内部错误只返回通用的 `Internal error`，详细信息写入节点日志。
+- 合约地址、交易哈希、存储槽、calldata 与 init code 格式错误时返回 `-32602` invalid params；
+  `xdag_estimateContractGas` 因合约执行失败而无法估算时返回 `-32000`，并附带执行失败原因。
 - `xdag_getStatus` 新增 `burnedSupply`（合约引擎销毁的 gas base fee）。
 
 示例：
@@ -108,4 +110,3 @@ curl -s http://127.0.0.1:10001 -s -X POST -H "Content-Type: application/json" \
 ```
 
 完整协议与 CLI 文档：[XRC 智能合约规范](XRC_Smart_Contracts_zh.md)。
-

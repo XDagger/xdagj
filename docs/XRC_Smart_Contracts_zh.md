@@ -401,6 +401,8 @@ RPC 服务默认只绑定回环地址；绑定非回环地址时必须同时启�
 连续认证失败会锁定来源地址。CORS 默认关闭，只有 `rpc.http.corsOrigins` 中列出的源才能从浏览器访问。
 JSON-RPC 不再接受钱包口令：请在本地解锁节点钱包（或使用 `XDAGJ_WALLET_PASSWORD`），由 bearer token 授权调用。
 内部错误只返回通用的 `Internal error`。
+合约地址、交易哈希、存储槽、calldata 与 init code 格式错误时返回 `-32602` invalid params；
+`xdag_estimateContractGas` 因合约执行失败而无法估算时返回 `-32000`，并附带执行失败原因。
 
 ### 10.2 费用核算与矿工打包
 

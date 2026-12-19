@@ -457,6 +457,9 @@ authentication failures lock the source address. CORS is closed by default: only
 `rpc.http.corsOrigins` may call the node from a browser. Wallet passphrases are never accepted over
 JSON-RPC; unlock the node wallet locally (or via `XDAGJ_WALLET_PASSWORD`) and let the bearer token
 authorize the call. Internal errors return a generic `Internal error` message.
+Malformed contract addresses, transaction hashes, storage slots, calldata and init code return
+`-32602` invalid params. A contract execution failure during `xdag_estimateContractGas` returns
+`-32000` with the execution reason.
 
 ### 10.2 Fee accounting and miner packing
 

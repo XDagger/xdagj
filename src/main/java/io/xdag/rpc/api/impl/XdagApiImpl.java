@@ -1079,7 +1079,7 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
     @Override
     public String xdag_getContractCode(String address) throws AddressFormatException {
         XrcEngine engine = requireXrc();
-        Bytes contract = parseContractAddress(address);
+        Bytes contract = parseAddressParameter(address);
         return engine.getCode(contract).toHexString();
     }
 
@@ -1093,7 +1093,7 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
             throws AddressFormatException {
         XrcEngine engine = requireXrc();
         resolveBlockTag(blockTag);
-        Bytes contract = parseContractAddress(address);
+        Bytes contract = parseAddressParameter(address);
         byte[] slot = parseBytes32(key);
         io.xdag.evm.DataWord value = engine.getStorage(contract, Bytes32.wrap(slot));
         return (value == null ? Bytes32.ZERO : value.getData()).toHexString();
@@ -1109,7 +1109,7 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
             throws AddressFormatException {
         XrcEngine engine = requireXrc();
         resolveBlockTag(blockTag);
-        Bytes contract = parseContractAddress(address);
+        Bytes contract = parseAddressParameter(address);
         XrcAccount account = engine.getAccount(contract);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("address", Base58.encodeCheck(contract));
@@ -1131,17 +1131,14 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
                                                  String value, String blockTag) {
         XrcEngine engine = requireXrc();
         resolveBlockTag(blockTag);
-        try {
-            Bytes sender = from == null || from.isBlank() ? Bytes.wrap(new byte[20]) : parseContractAddress(from);
-            Bytes contract = parseContractAddress(to);
-            Bytes callData = data == null || data.isBlank() ? Bytes.EMPTY : parseHex(data);
-            long gasLimit = gas == null || gas.isBlank() ? engine.getMaxGasLimit() : Long.parseLong(gas.trim());
-            long callValue = value == null || value.isBlank() ? 0L : XrcEngine.parseNative(value).longValueExact();
-            XrcExecutionResult result = engine.call(sender, contract, callData, gasLimit, callValue, false);
-            return toCallResult(result);
-        } catch (AddressFormatException e) {
-            throw new IllegalArgumentException("invalid address: " + e.getMessage(), e);
-        }
+        Bytes sender = from == null || from.isBlank()
+                ? Bytes.wrap(new byte[20]) : parseAddressParameter(from);
+        Bytes contract = parseAddressParameter(to);
+        Bytes callData = data == null || data.isBlank() ? Bytes.EMPTY : parseHexParameter(data, "call data");
+        long gasLimit = gas == null || gas.isBlank() ? engine.getMaxGasLimit() : Long.parseLong(gas.trim());
+        long callValue = value == null || value.isBlank() ? 0L : XrcEngine.parseNative(value).longValueExact();
+        XrcExecutionResult result = engine.call(sender, contract, callData, gasLimit, callValue, false);
+        return toCallResult(result);
     }
 
     @Override
@@ -1189,21 +1186,20 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
     @Override
     public String xdag_estimateContractGas(String from, String to, String data, String value) {
         XrcEngine engine = requireXrc();
-        try {
-            Bytes sender = from == null || from.isBlank() ? Bytes.wrap(new byte[20]) : parseContractAddress(from);
-            Bytes contract = parseContractAddress(to);
-            Bytes callData = data == null || data.isBlank() ? Bytes.EMPTY : parseHex(data);
-            long callValue = value == null || value.isBlank() ? 0L : XrcEngine.parseNative(value).longValueExact();
-            XrcExecutionResult result = engine.call(sender, contract, callData,
-                    engine.getMaxGasLimit(), callValue, false, engine.getMaxGasLimit());
-            if (!result.isSuccess()) {
-                throw new IllegalStateException("contract call failed: " + result.getError());
-            }
-            long estimate = result.getGasUsed() + result.getGasUsed() / 8 + 5000;
-            return Long.toString(Math.min(estimate, engine.getMaxGasLimit()));
-        } catch (AddressFormatException e) {
-            throw new IllegalArgumentException("invalid address: " + e.getMessage(), e);
+        Bytes sender = from == null || from.isBlank()
+                ? Bytes.wrap(new byte[20]) : parseAddressParameter(from);
+        Bytes contract = parseAddressParameter(to);
+        Bytes callData = data == null || data.isBlank() ? Bytes.EMPTY : parseHexParameter(data, "call data");
+        long callValue = value == null || value.isBlank() ? 0L : XrcEngine.parseNative(value).longValueExact();
+        XrcExecutionResult result = engine.call(sender, contract, callData,
+                engine.getMaxGasLimit(), callValue, false, engine.getMaxGasLimit());
+        if (!result.isSuccess()) {
+            String reason = result.getError();
+            throw JsonRpcException.serverError("contract call failed"
+                    + (reason == null || reason.isBlank() ? "" : ": " + reason));
         }
+        long estimate = result.getGasUsed() + result.getGasUsed() / 8 + 5000;
+        return Long.toString(Math.min(estimate, engine.getMaxGasLimit()));
     }
 
 
@@ -1225,7 +1221,7 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
             long price = parseGasPrice(gasPrice, engine);
             long nativeValue = value == null || value.isBlank() ? 0L : XrcEngine.parseNative(value).longValueExact();
             XrcService.Submission submission = service.deploy(key, nonce, gasLimit, price, nativeValue,
-                    parseHex(initCodeHex).toArray());
+                    parseHexParameter(initCodeHex, "init code").toArray());
             if (!service.submit(submission)) {
                 return ProcessResponse.builder().code(ERR_XDAG_PARAM)
                         .errMsg("contract deployment transaction was rejected by the local chain").build();
@@ -1252,7 +1248,7 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
         }
         try {
             XrcEngine engine = requireXrc();
-            Bytes contract = parseContractAddress(address);
+            Bytes contract = parseAddressParameter(address);
             XrcService service = new XrcService(kernel);
             ECKeyPair key = kernel.getWallet().getDefKey();
             byte[] sender = toBytesAddress(key).toArray();
@@ -1261,7 +1257,8 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
             long price = parseGasPrice(gasPrice, engine);
             long nativeValue = value == null || value.isBlank() ? 0L : XrcEngine.parseNative(value).longValueExact();
             XrcService.Submission submission = service.call(key, nonce, contract,
-                    dataHex == null || dataHex.isBlank() ? new byte[0] : parseHex(dataHex).toArray(),
+                    dataHex == null || dataHex.isBlank() ? new byte[0]
+                            : parseHexParameter(dataHex, "call data").toArray(),
                     gasLimit, price, nativeValue);
             if (!service.submit(submission)) {
                 return ProcessResponse.builder().code(ERR_XDAG_PARAM)
@@ -1421,10 +1418,38 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
         return Bytes.fromHexString(trimmed);
     }
 
+    /**
+     * RPC-facing address parser. Invalid input is a client error, not an internal failure, so it
+     * is reported as {@code -32602} without exposing parser internals.
+     */
+    private static Bytes parseAddressParameter(String address) {
+        try {
+            return parseContractAddress(address);
+        } catch (AddressFormatException | IllegalArgumentException e) {
+            throw JsonRpcException.invalidParams("invalid address: " + e.getMessage());
+        }
+    }
+
+    /**
+     * RPC-facing hex parser for calldata and init code. Input errors use {@code -32602}.
+     */
+    private static Bytes parseHexParameter(String value, String field) {
+        try {
+            return parseHex(value);
+        } catch (IllegalArgumentException e) {
+            throw JsonRpcException.invalidParams("invalid " + field + " hex");
+        }
+    }
+
     private static byte[] parseBytes32(String value) {
-        Bytes bytes = parseHex(value);
+        Bytes bytes;
+        try {
+            bytes = parseHex(value);
+        } catch (IllegalArgumentException e) {
+            throw JsonRpcException.invalidParams("invalid storage key hex");
+        }
         if (bytes.size() > 32) {
-            throw new IllegalArgumentException("storage key must be at most 32 bytes");
+            throw JsonRpcException.invalidParams("storage key must be at most 32 bytes");
         }
         byte[] out = new byte[32];
         System.arraycopy(bytes.toArray(), 0, out, 32 - bytes.size(), bytes.size());
@@ -1433,21 +1458,25 @@ public class XdagApiImpl extends AbstractXdagLifecycle implements XdagApi {
 
     private static Bytes32 parseTxHash(String txHash) {
         if (txHash == null || txHash.isBlank()) {
-            throw new IllegalArgumentException("transaction hash cannot be empty");
+            throw JsonRpcException.invalidParams("transaction hash cannot be empty");
         }
         String trimmed = txHash.trim();
-        if (trimmed.startsWith("0x") || trimmed.startsWith("0X") || trimmed.length() == 64) {
-            Bytes bytes = parseHex(trimmed);
-            if (bytes.size() != 32) {
-                throw new IllegalArgumentException("transaction hash must be 32 bytes");
+        try {
+            if (trimmed.startsWith("0x") || trimmed.startsWith("0X") || trimmed.length() == 64) {
+                Bytes bytes = parseHex(trimmed);
+                if (bytes.size() != 32) {
+                    throw JsonRpcException.invalidParams("transaction hash must be 32 bytes");
+                }
+                return Bytes32.wrap(bytes);
             }
-            return Bytes32.wrap(bytes);
+            byte[] decoded = Base58.decodeCheckToArray(trimmed);
+            if (decoded.length != 32) {
+                throw JsonRpcException.invalidParams("transaction hash must be 32 bytes");
+            }
+            return Bytes32.wrap(decoded);
+        } catch (AddressFormatException | IllegalArgumentException e) {
+            throw JsonRpcException.invalidParams("invalid transaction hash");
         }
-        byte[] decoded = Base58.decodeCheckToArray(trimmed);
-        if (decoded.length != 32) {
-            throw new IllegalArgumentException("transaction hash must be 32 bytes");
-        }
-        return Bytes32.wrap(decoded);
     }
 
     static class SyncingResult {
