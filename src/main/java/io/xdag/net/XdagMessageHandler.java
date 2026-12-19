@@ -65,7 +65,6 @@ public class XdagMessageHandler extends MessageToMessageCodec<Frame, Message>  {
         this.messageFactory = new MessageFactory();
         this.count = new AtomicInteger(0);
         this.incompletePackets = Caffeine.newBuilder()
-                .maximumSize(MAX_PACKETS)
                 .maximumWeight(netMaxPacketSize)
                 .<Integer, Pair<List<Frame>, AtomicInteger>>weigher(
                         (id, pair) -> Math.max(1, pair.getRight().get()))
@@ -135,6 +134,13 @@ public class XdagMessageHandler extends MessageToMessageCodec<Frame, Message>  {
                     if (packetSize < 0 || packetSize > netMaxPacketSize) {
                         // this will kill the connection
                         throw new IOException("Invalid packet size: " + packetSize);
+                    }
+                    // maximumWeight alone would allow millions of one-byte entries. Bound the
+                    // number of separately reassembled packets as well; a peer must finish or drop
+                    // its old packets before starting new ones. This check and the put below run
+                    // under the same lock, so two frames cannot both claim the last slot.
+                    if (incompletePackets.asMap().size() >= MAX_PACKETS) {
+                        throw new IOException("Too many incomplete packets: " + MAX_PACKETS);
                     }
 
                     pair = Pair.of(new ArrayList<>(), new AtomicInteger(packetSize));
