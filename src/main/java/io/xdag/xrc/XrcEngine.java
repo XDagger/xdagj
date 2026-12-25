@@ -34,6 +34,7 @@ import io.xdag.db.AddressStore;
 import io.xdag.db.SnapshotManifest;
 import io.xdag.db.rocksdb.DatabaseName;
 import io.xdag.db.rocksdb.KVSource;
+import io.xdag.db.rocksdb.RocksdbKVSource;
 import io.xdag.evm.DataWord;
 import io.xdag.evm.chainspec.ConstantinopleSpec;
 import io.xdag.evm.client.TransactionExecutor;
@@ -46,6 +47,8 @@ import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 
 import java.math.BigInteger;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -186,6 +189,7 @@ public class XrcEngine {
         }
         snapshot.requireMatches(kernel.getConfig().getSnapshotSpec(),
                 kernel.getConfig().getNetwork(), chainId);
+        validateSnapshotDigest(snapshot);
         boolean pendingBoot = kernel.getBlockStore() == null || !kernel.getBlockStore().isSnapshotBoot();
         if (pendingBoot) {
             long activation = getActivationHeight();
@@ -206,6 +210,46 @@ public class XrcEngine {
     }
 
     /**
+     * Verifies that the manifest digest matches the CONTRACT database that was shipped in the
+     * snapshot itself. The live database may have advanced past the snapshot height, so comparing
+     * the manifest with the live digest would wrongly reject a healthy node after a restart.
+     */
+    private void validateSnapshotDigest(SnapshotManifest snapshot) {
+        String expectedDigest = snapshot.getStateDigest();
+        if (expectedDigest == null) {
+            return;
+        }
+        String storeDir = kernel.getConfig().getNodeSpec().getStoreDir();
+        Path contractDir = SnapshotManifest.directory(storeDir)
+                .resolve(DatabaseName.CONTRACT.toString());
+        if (!Files.isDirectory(contractDir)) {
+            throw new IllegalStateException("snapshot CONTRACT state digest is recorded in the"
+                    + " manifest but the snapshot CONTRACT database is missing; the snapshot is"
+                    + " stale or partial");
+        }
+        RocksdbKVSource source = new RocksdbKVSource("SNAPSHOT/CONTRACT");
+        source.setConfig(kernel.getConfig());
+        source.init();
+        try {
+            byte[] digest = new XrcContractStore(source)
+                    .getMeta(XrcContractStore.META_STATE_DIGEST);
+            if (digest == null) {
+                throw new IllegalStateException("snapshot CONTRACT database has no state digest"
+                        + " but the manifest records " + expectedDigest
+                        + "; the snapshot is stale or partial");
+            }
+            String actualDigest = org.bouncycastle.util.encoders.Hex.toHexString(digest);
+            if (!expectedDigest.equalsIgnoreCase(actualDigest)) {
+                throw new IllegalStateException("snapshot CONTRACT state digest mismatch: manifest"
+                        + " records " + expectedDigest + " but the snapshot database is at "
+                        + actualDigest + "; the snapshot is stale or partial");
+            }
+        } finally {
+            source.close();
+        }
+    }
+
+    /**
      * Refuses to run with contract state that does not correspond to the snapshot height. A stale
      * or partially copied CONTRACT database would otherwise be extended silently.
      */
@@ -217,15 +261,6 @@ public class XrcEngine {
         long activation = getActivationHeight();
         boolean booted = kernel.getBlockStore() != null && kernel.getBlockStore().isSnapshotBoot();
         String expectedDigest = snapshot.getStateDigest();
-        if (expectedDigest != null) {
-            String actualDigest = org.bouncycastle.util.encoders.Hex.toHexString(
-                    getStateDigest().toArray());
-            if (!expectedDigest.equalsIgnoreCase(actualDigest)) {
-                throw new IllegalStateException("snapshot CONTRACT state digest mismatch: manifest"
-                        + " records " + expectedDigest + " but the installed database is at "
-                        + actualDigest + "; the snapshot is stale or partial");
-            }
-        }
         if (activation >= 0 && snapshot.getHeight() >= activation) {
             if (snapshot.getXrcLastAppliedHeight() != snapshot.getHeight()) {
                 throw new IllegalStateException("snapshot CONTRACT state is at height "
@@ -245,6 +280,56 @@ public class XrcEngine {
         } else if (!booted && last != -1) {
             throw new IllegalStateException("snapshot was taken before XRC activation but the"
                     + " CONTRACT database already contains state at height " + last);
+        }
+        if (expectedDigest == null) {
+            return;
+        }
+        if (last == snapshot.getHeight()) {
+            String actualDigest = org.bouncycastle.util.encoders.Hex.toHexString(
+                    getStateDigest().toArray());
+            if (!expectedDigest.equalsIgnoreCase(actualDigest)) {
+                throw new IllegalStateException("snapshot CONTRACT state digest mismatch: manifest"
+                        + " records " + expectedDigest + " but the installed database is at "
+                        + actualDigest + "; the snapshot is stale or partial");
+            }
+        } else if (last > snapshot.getHeight()) {
+            validateLiveDigestCheckpoint(last);
+        } else {
+            String actualDigest = org.bouncycastle.util.encoders.Hex.toHexString(
+                    getStateDigest().toArray());
+            if (!expectedDigest.equalsIgnoreCase(actualDigest)) {
+                throw new IllegalStateException("snapshot CONTRACT state digest mismatch: manifest"
+                        + " records " + expectedDigest + " but the installed database is at "
+                        + actualDigest + "; the snapshot is stale or partial");
+            }
+        }
+    }
+
+    /**
+     * Verifies the current live state against the per-height checkpoint written when the latest
+     * main block finished. The snapshot digest belongs to the snapshot height, so an advanced
+     * node is checked against its own live checkpoint instead.
+     */
+    private void validateLiveDigestCheckpoint(long height) {
+        long activation = getActivationHeight();
+        if (activation < 0 || height < activation) {
+            return;
+        }
+        byte[] checkpoint = contractStore.get(XrcContractStore.metaKey(gasDigestKey(height)));
+        if (checkpoint == null) {
+            throw new IllegalStateException("live CONTRACT state checkpoint at height " + height
+                    + " is missing; resync required");
+        }
+        byte[] expected = computeGasDigest(checkpoint, height, gasMarket.gasUsedAt(height),
+                gasMarket.baseFeeAt(height), gasMarket.baseFeeAt(height + 1));
+        byte[] actual = getStateDigest().toArray();
+        if (!Arrays.equals(expected, actual)) {
+            throw new IllegalStateException("live CONTRACT state digest mismatch at height "
+                    + height + ": checkpoint records "
+                    + org.bouncycastle.util.encoders.Hex.toHexString(expected)
+                    + " but the live database is at "
+                    + org.bouncycastle.util.encoders.Hex.toHexString(actual)
+                    + "; the database is stale or corrupt");
         }
     }
 
@@ -632,6 +717,13 @@ public class XrcEngine {
         long baseFee = gasMarket.baseFeeAt(height);
         long nextBaseFee = gasMarket.baseFeeAt(height + 1);
         byte[] oldDigest = getStateDigest().toArray();
+        byte[] newDigest = computeGasDigest(oldDigest, height, gasUsed, baseFee, nextBaseFee);
+        contractStore.put(XrcContractStore.metaKey(gasDigestKey(height)), oldDigest);
+        contractStore.putMeta(XrcContractStore.META_STATE_DIGEST, newDigest);
+    }
+
+    private static byte[] computeGasDigest(byte[] oldDigest, long height, long gasUsed,
+                                           long baseFee, long nextBaseFee) {
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
         out.writeBytes(oldDigest);
         out.writeBytes("gas".getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -639,10 +731,8 @@ public class XrcEngine {
         out.writeBytes(longToBytes(gasUsed));
         out.writeBytes(longToBytes(baseFee));
         out.writeBytes(longToBytes(nextBaseFee));
-        byte[] newDigest = io.xdag.crypto.hash.HashUtils.sha256(
+        return io.xdag.crypto.hash.HashUtils.sha256(
                 Bytes.wrap(out.toByteArray())).toArray();
-        contractStore.put(XrcContractStore.metaKey(gasDigestKey(height)), oldDigest);
-        contractStore.putMeta(XrcContractStore.META_STATE_DIGEST, newDigest);
     }
 
     private static byte[] gasDigestKey(long height) {

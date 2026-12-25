@@ -27,6 +27,8 @@ package io.xdag.xrc;
 import io.xdag.Kernel;
 import io.xdag.Wallet;
 import io.xdag.config.DevnetConfig;
+import io.xdag.core.Block;
+import io.xdag.core.BlockInfo;
 import io.xdag.crypto.SampleKeys;
 import io.xdag.crypto.keys.ECKeyPair;
 import io.xdag.db.SnapshotManifest;
@@ -37,16 +39,20 @@ import io.xdag.db.rocksdb.DatabaseName;
 import io.xdag.db.rocksdb.OrphanBlockStoreImpl;
 import io.xdag.db.rocksdb.RocksdbFactory;
 import io.xdag.db.rocksdb.RocksdbKVSource;
+import org.junit.After;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.mockito.Mockito;
+import org.apache.tuweni.bytes.Bytes32;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -65,6 +71,7 @@ public class XrcSnapshotGuardTest {
 
     private DevnetConfig config;
     private Path dir;
+    private DatabaseFactory dbFactory;
 
     private void prepareConfig(boolean snapshotEnabled, long snapshotHeight) {
         config = new DevnetConfig();
@@ -91,7 +98,7 @@ public class XrcSnapshotGuardTest {
 
         Kernel kernel = new Kernel(config, key);
         kernel.setWallet(wallet);
-        DatabaseFactory dbFactory = new RocksdbFactory(config);
+        dbFactory = new RocksdbFactory(config);
         kernel.setDbFactory(dbFactory);
 
         BlockStoreImpl blockStore = new BlockStoreImpl(
@@ -111,6 +118,18 @@ public class XrcSnapshotGuardTest {
         kernel.setAddressStore(addressStore);
         kernel.setTxHistoryStore(Mockito.mock(io.xdag.db.TransactionHistoryStore.class));
         return kernel;
+    }
+
+    private void closeStores() {
+        if (dbFactory != null) {
+            dbFactory.close();
+            dbFactory = null;
+        }
+    }
+
+    @After
+    public void tearDown() {
+        closeStores();
     }
 
     private void writeSnapshotContract(long lastAppliedHeight) throws Exception {
@@ -135,6 +154,15 @@ public class XrcSnapshotGuardTest {
             if (dbDigest != null) {
                 store.putMeta(XrcContractStore.META_STATE_DIGEST,
                         org.bouncycastle.util.encoders.Hex.decode(dbDigest));
+            }
+            XrcGasMarket market = new XrcGasMarket(store, 0);
+            for (long height = 1; height <= lastAppliedHeight; height++) {
+                market.beginBlock(height);
+                market.commitBlock(new XrcBlockContext(height, market.baseFeeAt(height),
+                        XrcConstants.BLOCK_GAS_LIMIT, null));
+                store.put(XrcContractStore.metaKey(
+                                ("gasDigest/" + height).getBytes(StandardCharsets.UTF_8)),
+                        new byte[32]);
             }
         } finally {
             source.close();
@@ -230,6 +258,73 @@ public class XrcSnapshotGuardTest {
         } catch (IllegalStateException expected) {
             Throwable cause = expected.getCause() == null ? expected : expected.getCause();
             assertTrue(cause.getMessage(), cause.getMessage().contains("CONTRACT"));
+        }
+    }
+
+    @Test
+    public void testSnapshotNodeRestartsWithLiveStateAfterAdvancingOneBlock() throws Exception {
+        prepareConfig(true, SNAPSHOT_HEIGHT);
+        String digest = "33".repeat(32);
+        writeSnapshotContract(SNAPSHOT_HEIGHT, digest, digest, "devnet", 0x5846);
+
+        Kernel kernel = kernelWithStores();
+        XrcEngine engine = XrcEngine.create(kernel);
+        assertEquals(SNAPSHOT_HEIGHT, engine.getLastAppliedHeight());
+        kernel.getBlockStore().setSnapshotBoot();
+
+        BlockInfo info = new BlockInfo();
+        info.setHeight(SNAPSHOT_HEIGHT + 1);
+        Block mainBlock = Mockito.mock(Block.class);
+        Mockito.when(mainBlock.getInfo()).thenReturn(info);
+        XrcBlockContext context = engine.beginBlock(mainBlock);
+        engine.finishBlock(context);
+        Bytes32 advancedDigest = engine.getStateDigest();
+        assertNotEquals("an empty block must advance the gas digest",
+                Bytes32.wrap(new byte[32]), advancedDigest);
+        assertEquals(SNAPSHOT_HEIGHT + 1, engine.getLastAppliedHeight());
+
+        closeStores();
+
+        Kernel reopened = kernelWithStores();
+        XrcEngine restarted = XrcEngine.create(reopened);
+        assertEquals("the advanced live state must survive a restart",
+                SNAPSHOT_HEIGHT + 1, restarted.getLastAppliedHeight());
+        assertEquals(advancedDigest, restarted.getStateDigest());
+    }
+
+    @Test
+    public void testAdvancedLiveStateIsCheckedAgainstItsLiveCheckpoint() throws Exception {
+        prepareConfig(true, SNAPSHOT_HEIGHT);
+        String digest = "33".repeat(32);
+        writeSnapshotContract(SNAPSHOT_HEIGHT, digest, digest, "devnet", 0x5846);
+
+        Kernel kernel = kernelWithStores();
+        XrcEngine engine = XrcEngine.create(kernel);
+        kernel.getBlockStore().setSnapshotBoot();
+        BlockInfo info = new BlockInfo();
+        info.setHeight(SNAPSHOT_HEIGHT + 1);
+        Block mainBlock = Mockito.mock(Block.class);
+        Mockito.when(mainBlock.getInfo()).thenReturn(info);
+        engine.finishBlock(engine.beginBlock(mainBlock));
+        closeStores();
+
+        RocksdbKVSource live = new RocksdbKVSource("CONTRACT");
+        live.setConfig(config);
+        live.init();
+        try {
+            new XrcContractStore(live).putMeta(XrcContractStore.META_STATE_DIGEST,
+                    org.bouncycastle.util.encoders.Hex.decode("44".repeat(32)));
+        } finally {
+            live.close();
+        }
+
+        Kernel reopened = kernelWithStores();
+        try {
+            XrcEngine.create(reopened);
+            fail("a live state that does not match its checkpoint must be refused");
+        } catch (IllegalStateException expected) {
+            Throwable cause = expected.getCause() == null ? expected : expected.getCause();
+            assertTrue(cause.getMessage(), cause.getMessage().contains("live CONTRACT state digest mismatch"));
         }
     }
 }
