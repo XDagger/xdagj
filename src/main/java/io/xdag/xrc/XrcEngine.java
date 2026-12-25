@@ -640,6 +640,17 @@ public class XrcEngine {
         return validateTransactionStructure(block).isValid();
     }
 
+    /**
+     * Whether the block is a structurally recognizable XRC transaction (a valid envelope and
+     * payload chain, or an incomplete chain waiting for payload blocks). Before activation this
+     * distinguishes a genuine premature contract transaction from a legacy memo that merely
+     * begins with the {@code XRC1} bytes.
+     */
+    public boolean isPrematureXrcTransaction(Block block) {
+        TxValidation validation = validateTransactionStructure(block);
+        return validation.isValid() || validation.isIncomplete();
+    }
+
     // ------------------------------------------------------------------
     // main block gas accounting
     // ------------------------------------------------------------------

@@ -412,38 +412,46 @@ public class BlockchainImpl implements Blockchain {
             boolean xrcTransaction = false;
             XrcRemark xrcRemark = XrcRemark.parse(block.getInfo() == null ? null : block.getInfo().getRemark());
             if (xrcRemark != null && xrcEngine != null) {
-                if (!xrcEngine.isActivated(xdagStats.nmain + 1)) {
-                    result = ImportResult.INVALID_BLOCK;
-                    result.setErrorInfo("XRC transaction before the activation height");
-                    return result;
+                long nextHeight = xdagStats.nmain + 1;
+                if (!xrcEngine.isActivated(nextHeight)) {
+                    long activationHeight = xrcEngine.getActivationHeight();
+                    boolean beforeActivation = activationHeight < 0 || nextHeight < activationHeight;
+                    if (!beforeActivation || xrcEngine.isPrematureXrcTransaction(block)) {
+                        result = ImportResult.INVALID_BLOCK;
+                        result.setErrorInfo("XRC transaction before the activation height");
+                        return result;
+                    }
+                    // Before activation the XRC namespace is not reserved: a legacy remark that
+                    // happens to start with XRC1 must keep pre-XRC remark and fee semantics.
+                } else {
+                    XrcEngine.TxValidation validation = xrcEngine.validateTransaction(block);
+                    if (validation.isIncomplete()) {
+                        // The transaction references this chain; protect its head from unrelated
+                        // LRU pressure until the missing chunks either arrive or the pin expires.
+                        payloadPool.pin(validation.getMissingRef());
+                        result = ImportResult.NO_PARENT;
+                        result.setHashlow(MutableBytes32.wrap(validation.getMissingRef().toArray()));
+                        result.setErrorInfo("Missing XRC payload block " + validation.getMissingRef().toHexString());
+                        return result;
+                    }
+                    if (!validation.isValid()) {
+                        result = ImportResult.INVALID_BLOCK;
+                        result.setErrorInfo("Invalid XRC transaction: " + validation.getError());
+                        return result;
+                    }
+                    if (!hasZeroLedgerAmounts(block)) {
+                        result = ImportResult.INVALID_BLOCK;
+                        result.setErrorInfo("XRC transactions must have zero-valued INPUT/OUTPUT links");
+                        return result;
+                    }
+                    if (validation.getGasPrice() < xrcEngine.getBaseFee()) {
+                        result = ImportResult.INVALID_BLOCK;
+                        result.setErrorInfo("XRC gas price " + validation.getGasPrice()
+                                + " is below the base fee " + xrcEngine.getBaseFee());
+                        return result;
+                    }
+                    xrcTransaction = true;
                 }
-                XrcEngine.TxValidation validation = xrcEngine.validateTransaction(block);
-                if (validation.isIncomplete()) {
-                    // The transaction references this chain; protect its head from unrelated LRU
-                    // pressure until the missing chunks either arrive or the pin expires.
-                    payloadPool.pin(validation.getMissingRef());
-                    result = ImportResult.NO_PARENT;
-                    result.setHashlow(MutableBytes32.wrap(validation.getMissingRef().toArray()));
-                    result.setErrorInfo("Missing XRC payload block " + validation.getMissingRef().toHexString());
-                    return result;
-                }
-                if (!validation.isValid()) {
-                    result = ImportResult.INVALID_BLOCK;
-                    result.setErrorInfo("Invalid XRC transaction: " + validation.getError());
-                    return result;
-                }
-                if (!hasZeroLedgerAmounts(block)) {
-                    result = ImportResult.INVALID_BLOCK;
-                    result.setErrorInfo("XRC transactions must have zero-valued INPUT/OUTPUT links");
-                    return result;
-                }
-                if (validation.getGasPrice() < xrcEngine.getBaseFee()) {
-                    result = ImportResult.INVALID_BLOCK;
-                    result.setErrorInfo("XRC gas price " + validation.getGasPrice()
-                            + " is below the base fee " + xrcEngine.getBaseFee());
-                    return result;
-                }
-                xrcTransaction = true;
             }
             if (isTxBlock(block) && !xrcTransaction && XAmount.ZERO.compareTo(getTxFee(block)) == 0) {
                 result = ImportResult.INVALID_BLOCK;
@@ -826,7 +834,9 @@ public class BlockchainImpl implements Blockchain {
         if (xrcEngine != null) {
             return xrcEngine.isXrcTransaction(block);
         }
-        return XrcRemark.parse(block.getInfo().getRemark()) != null;
+        // With XRC disabled every block follows the legacy remark and fee rules, including a
+        // printable memo that happens to start with XRC1.
+        return false;
     }
 
     /**
