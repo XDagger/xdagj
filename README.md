@@ -14,7 +14,7 @@
   - [Code](#code)
   - [Contribution](#contribution)
   - [Sponsorship](#sponsorship)
-  - [Other](#other)
+  - [Documentation](#documentation)
   - [License](#license)
 
 ## System environment
@@ -30,6 +30,16 @@ Eclipse Temurin™ 21 Latest Releases(https://adoptium.net/temurin/releases/?ver
 ### Maven 3.9.1 Download
 Apache Maven 3.9.x Latest Releases(https://maven.apache.org/download.cgi)
 
+## Build and test
+
+```bash
+mvn -o clean package
+```
+
+`package` runs the full test suite before building the executable jar and distribution zip. The
+Surefire fork stores its temporary RocksDB databases under `target/`; leave several gigabytes of
+free space on that filesystem. Each test class runs in a fresh JVM so native temporary databases
+are released between classes. A small `/tmp` tmpfs is not sufficient for the complete suite.
 
 ## Installation and usage
 
@@ -89,7 +99,7 @@ Four stages:
 
 - [x] Optimize wallets to improve the user experience
 
-- [ ] Support XRC standards
+- [x] Support XRC standards ([smart contract specification](./docs/XRC_Smart_Contracts.md))
 
 - [x] Decrease the threshold of mining pool users 
 
@@ -162,19 +172,66 @@ Four stages:
 Since the launch of the Apollo Project, XDAGJ has made a significant breakthrough from 0 to 1. The development of XDAGJ has been on the right track. Your support can drive the successful implementation of XDAGJ technology.
 XDAG：BkcVG4i1BfxUJLdNPdctaCReBoyn4j32d
 
-## Other
+## Smart contracts (XRC)
 
-[XDAGJ New Address Structure](./docs/New_Address_Structure.md)
+XDAGJ v1.0.0 introduces **XRC (XDAG Request Contract)**, a deterministic EVM smart contract layer that
+keeps the 512-byte XDAG block format and PoW/DAG consensus intact:
 
-[XDAGJ Libp2p Introduction](./docs/XDAGJ_Networking_Specification.md)
+- deployed contracts, 32-byte storage, events and revert semantics;
+- contract bytecode and calldata are carried by chained payload blocks referenced from a normal
+  account transaction (up to 26 KB per transaction);
+- gas market: users bid a gas price against a deterministic base fee (floor 100 native units/gas,
+  base-fee part burned, tip paid to the block miner), and a main block has a 30,000,000 gas budget;
+- value uses the exact native ledger unit (1 XDAG = 2^32 units), so contract balances never drift;
+- reorg-safe: every applied contract transaction has an undo journal and a chained state digest;
+- read-only calls, receipts, gas estimation and contract state are available over JSON-RPC and the
+  `xrc` CLI command.
 
-[XDAG Wiki](https://github.com/XDagger/xdag/wiki)
+See also:
 
-[XDAG Whitepaper](https://github.com/XDagger/xdag/blob/master/WhitePaper.md)
+- [XRC smart contract specification](./docs/XRC_Smart_Contracts.md)
+- [XRC mainnet upgrade plan](./docs/XRC_Mainnet_Upgrade_Plan.md)
 
-[XDAG Protocol](https://github.com/XDagger/xdag/blob/master/Protocol.md)
+Quick start (after activation):
+
+```bash
+# deploy the sample contract that returns 42
+xdag> xrc deploy 600a600c600039600a6000f3602a60005260206000f3 1000000 250 0
+xdag> xrc call <contract address> 0x 200000 0
+xdag> xrc status
+```
+
+## Documentation
+
+English is the default language of the documentation; every document has a Chinese counterpart.
+
+| Topic | English | 中文 |
+|---|---|---|
+| Overview | [README.md](./README.md) | [README_zh.md](./docs/README_zh.md) |
+| Testnet tutorial | [XDAGJ_TestNet_Tutorial_en.md](./docs/XDAGJ_TestNet_Tutorial_en.md) | [XDAGJ_TestNet_Tutorial_zh.md](./docs/XDAGJ_TestNet_Tutorial_zh.md) |
+| Devnet tutorial | [XDAGJ_Devnet_Tutorial_en.md](./docs/XDAGJ_Devnet_Tutorial_en.md) | [XDAGJ_Devnet_Tutorial_zh.md](./docs/XDAGJ_Devnet_Tutorial_zh.md) |
+| CLI wallet | [XDAGJ_Cli_Wallet_en.md](./docs/XDAGJ_Cli_Wallet_en.md) | [XDAGJ_Cli_Wallet_zh.md](./docs/XDAGJ_Cli_Wallet_zh.md) |
+| JSON-RPC reference | [XDAGJ_RPC.md](./docs/XDAGJ_RPC.md) | [XDAGJ_RPC_zh.md](./docs/XDAGJ_RPC_zh.md) |
+| RPC service tutorial | [XDAGJ_RPC_Service_Tutorial_en.md](./docs/XDAGJ_RPC_Service_Tutorial_en.md) | [XDAGJ_RPC_Service_Tutorial_zh.md](./docs/XDAGJ_RPC_Service_Tutorial_zh.md) |
+| Message encoding | [XDAGJ_Message_Encoding_en.md](./docs/XDAGJ_Message_Encoding_en.md) | [XDAGJ_Message_Encoding_zh.md](./docs/XDAGJ_Message_Encoding_zh.md) |
+| Networking specification | [XDAGJ_Networking_Specification.md](./docs/XDAGJ_Networking_Specification.md) | [XDAGJ_Networking_Specification_zh.md](./docs/XDAGJ_Networking_Specification_zh.md) |
+| Network protocol | [XDAGJ_Network_Protocol_en.md](./docs/XDAGJ_Network_Protocol_en.md) | [XDAGJ_Network_Protocol_zh.md](./docs/XDAGJ_Network_Protocol_zh.md) |
+| Time synchronization | [XDAGJ_Time_Synchronization_en.md](./docs/XDAGJ_Time_Synchronization_en.md) | [XDAGJ_Time_Synchronization_zh.md](./docs/XDAGJ_Time_Synchronization_zh.md) |
+| Address structure | [New_Address_Structure.md](./docs/New_Address_Structure.md) | [New_Address_Structure_zh.md](./docs/New_Address_Structure_zh.md) |
+| Snapshot | [XDAGJ_SNAPSHOT.md](./docs/XDAGJ_SNAPSHOT.md) | [XDAGJ_SNAPSHOT_zh.md](./docs/XDAGJ_SNAPSHOT_zh.md) |
+| Win10 RandomX environment | [Win10_Configuration_RandomX_Algorithm_Environment_en.md](./docs/Win10_Configuration_RandomX_Algorithm_Environment_en.md) | [Win10_Configuration_RandomX_Algorithm_Environment_zh.md](./docs/Win10_Configuration_RandomX_Algorithm_Environment_zh.md) |
+| DAG-based cryptocurrency paper | [XDAGJ_A_new_DAG_based_cryptocurrency_en.md](./docs/XDAGJ_A_new_DAG_based_cryptocurrency_en.md) | [XDAGJ_A_new_DAG_based_cryptocurrency_zh.md](./docs/XDAGJ_A_new_DAG_based_cryptocurrency_zh.md) (also [FR](./docs/XDAGJ_A_new_DAG_based_cryptocurrency_fr.md)) |
+| XRC smart contracts | [XRC_Smart_Contracts.md](./docs/XRC_Smart_Contracts.md) | [XRC_Smart_Contracts_zh.md](./docs/XRC_Smart_Contracts_zh.md) |
+| XRC mainnet upgrade | [XRC_Mainnet_Upgrade_Plan.md](./docs/XRC_Mainnet_Upgrade_Plan.md) | [XRC_Mainnet_Upgrade_Plan_zh.md](./docs/XRC_Mainnet_Upgrade_Plan_zh.md) |
+| XRC consensus parameters | [XRC_Consensus_Params.md](./docs/XRC_Consensus_Params.md) | [XRC_Consensus_Params_zh.md](./docs/XRC_Consensus_Params_zh.md) |
+| XRC v1.0.0 release notes | [XRC_Release_Notes_v1.0.0.md](./docs/XRC_Release_Notes_v1.0.0.md) | [XRC_Release_Notes_v1.0.0_zh.md](./docs/XRC_Release_Notes_v1.0.0_zh.md) |
+
+External references:
+
+- [XDAG Wiki](https://github.com/XDagger/xdag/wiki)
+- [XDAG Whitepaper](https://github.com/XDagger/xdag/blob/master/WhitePaper.md)
+- [XDAG Protocol](https://github.com/XDagger/xdag/blob/master/Protocol.md)
 
 ## License
 
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2FXDagger%2Fxdagj.svg?type=large)](https://app.fossa.com/projects/git%2Bgithub.com%2FXDagger%2Fxdagj?ref=badge_large)
-

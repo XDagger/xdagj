@@ -47,19 +47,29 @@ import lombok.extern.slf4j.Slf4j;
 public class XdagMessageHandler extends MessageToMessageCodec<Frame, Message>  {
     private static final int MAX_PACKETS = 16;
     private static final byte COMPRESS_TYPE = Frame.COMPRESS_SNAPPY;
-    private final Cache<Integer, Pair<List<Frame>, AtomicInteger>> incompletePackets = Caffeine.newBuilder()
-            .maximumSize(MAX_PACKETS).build();
     private final Config config;
     private final MessageFactory messageFactory;
     private final AtomicInteger count;
 
     private final int netMaxPacketSize;
+    /**
+     * Packets that are being reassembled. The total announced size of all in-flight packets is
+     * bounded by one maximum packet, so a peer cannot pin hundreds of megabytes of buffers by
+     * announcing many large packets and never finishing them.
+     */
+    private final Cache<Integer, Pair<List<Frame>, AtomicInteger>> incompletePackets;
 
     public XdagMessageHandler(Config config) {
         this.config = config;
         this.netMaxPacketSize = config.getNodeSpec().getNetMaxPacketSize();
         this.messageFactory = new MessageFactory();
         this.count = new AtomicInteger(0);
+        this.incompletePackets = Caffeine.newBuilder()
+                .maximumWeight(netMaxPacketSize)
+                .<Integer, Pair<List<Frame>, AtomicInteger>>weigher(
+                        (id, pair) -> Math.max(1, pair.getRight().get()))
+                .expireAfterWrite(java.time.Duration.ofSeconds(30))
+                .build();
     }
 
     @Override
@@ -124,6 +134,13 @@ public class XdagMessageHandler extends MessageToMessageCodec<Frame, Message>  {
                     if (packetSize < 0 || packetSize > netMaxPacketSize) {
                         // this will kill the connection
                         throw new IOException("Invalid packet size: " + packetSize);
+                    }
+                    // maximumWeight alone would allow millions of one-byte entries. Bound the
+                    // number of separately reassembled packets as well; a peer must finish or drop
+                    // its old packets before starting new ones. This check and the put below run
+                    // under the same lock, so two frames cannot both claim the last slot.
+                    if (incompletePackets.asMap().size() >= MAX_PACKETS) {
+                        throw new IOException("Too many incomplete packets: " + MAX_PACKETS);
                     }
 
                     pair = Pair.of(new ArrayList<>(), new AtomicInteger(packetSize));

@@ -70,6 +70,7 @@ import io.xdag.net.NetDB;
 import io.xdag.utils.BasicUtils;
 import io.xdag.utils.BytesUtils;
 import io.xdag.utils.XdagTime;
+import io.xdag.xrc.XrcEngine;
 
 public class CommandsTest {
 
@@ -134,6 +135,19 @@ public class CommandsTest {
         Mockito.when(addressStore.getExecutedNonceNum(AddressUtils.toBytesAddress(keyPair_2).toArrayUnsafe())).thenReturn(UInt64.ZERO);
 
         commands = new Commands(kernel);
+    }
+
+    @Test
+    public void testXrcDeployRequiresAnUnlockedWallet() throws Exception {
+        XrcEngine engine = Mockito.mock(XrcEngine.class);
+        Mockito.when(kernel.getXrcEngine()).thenReturn(engine);
+        Mockito.when(engine.getSuggestedGasPrice()).thenReturn(100L);
+        Mockito.when(wallet.isUnlocked()).thenReturn(false);
+
+        assertEquals("the node wallet is locked; authenticate before deploying a contract",
+                commands.xrcDeploy("0x600a", 1_000_000, 100, 0));
+        assertEquals("the node wallet is locked; authenticate before calling a contract",
+                commands.xrcCall("0x1111111111111111111111111111111111111111", "0x", 100_000, 100, 0));
     }
 
     @Test

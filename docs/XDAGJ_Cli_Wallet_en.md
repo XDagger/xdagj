@@ -1,6 +1,6 @@
 # XDAGJ Command Line Interface Wallet Tutorial
 
-# XDAGJ Command Line Interface Wallet Tutorial
+> [English](XDAGJ_Cli_Wallet_en.md) | [中文](XDAGJ_Cli_Wallet_zh.md)
 
 This section describes wallet-related 'xdag-cli' commands.
 
@@ -169,15 +169,17 @@ usage: ./xdag.sh [options]
     --changepassword                  change wallet password
     --convertoldwallet <filename>     convert xdag old wallet.dat to private key hex
     --dumpprivatekey <address>        print hex key
-    --enablesnapshot <snapshottime>   the parameter snapshottime uses hexadecimal
+    --enablesnapshot <isSnapshotJ> <snapshotheight> <snapshottime>
+                                      enable snapshot; snapshottime uses hexadecimal
     --help                            print help
     --importmnemonic <mnemonic>       import HDWallet mnemonic
     --importprivatekey <key>          import hex key
-    --loadsnapshot <filename>         load snapshot
     --makesnapshot <covertuint>       make snapshot
-    --password <password>             wallet password
     --version                         show version
 ```
+
+`--password` is intentionally not accepted: command-line arguments are visible to other users.
+Set `XDAGJ_WALLET_PASSWORD` or enter the password at the interactive prompt.
 
 ### Version
 
@@ -185,5 +187,51 @@ This command is used to display the xdagj version number.
 
 ```shell
 xdager@localhost xdag_full_node % ./xdag.sh --version
-0.6.5
+1.0.0
 ```
+
+## Smart contracts (XRC, v1.0.0+)
+
+The interactive shell exposes an `xrc` command group. It uses the node's default wallet key, computes
+the next transaction nonce automatically, submits the payload chain and the transaction block and
+broadcasts them to peers.
+
+```text
+xdag> xrc status
+xdag> xrc code <address>
+xdag> xrc storage <address> <slot>
+xdag> xrc deploy <initCodeHex> [gas] [gasPrice] [value]
+xdag> xrc call <address> <dataHex> [gas] [gasPrice] [value]
+xdag> xrc receipt <txHash>
+```
+
+- `deploy` prints the transaction hash, the predicted contract address, the nonce, the gas limit and
+  the gas bid. `call` prints the transaction hash, the target contract and the gas bid.
+- `gasPrice` is a bid in native units per gas; when omitted the node uses the suggested price from
+  `xdag_gasPrice`. The base-fee part of the consumed gas is burned and the tip is paid to the main
+  block miner; the base fee has a 100 native-unit/gas floor. `value` is expressed in the native ledger
+  unit (`1 XDAG = 4294967296`).
+- `receipt` accepts a `0x`-prefixed 32-byte transaction hash and prints success, gas used, gas price,
+  fee paid, return data, contract address and logs.
+
+Example: deploy a contract whose runtime code returns `42` and call it.
+
+```text
+xdag> xrc deploy 600a600c600039600a6000f3602a60005260206000f3 1000000 250 0
+deployment submitted
+  tx      : <base58 tx address>
+  contract: <base58 contract address>
+  nonce   : 1
+  gasLimit: 1000000
+  gasPrice: 250 (native units per gas)
+  maxCost : <gasLimit * gasPrice> native units
+xdag> xrc receipt 0x<64 hex>
+  success   : true
+  gasUsed   : ...
+  gasPrice  : 250 native/gas
+  feePaid   : ... native units
+  feeBurned : ... native units (base-fee part, burned)
+  minerFee  : ... native units (tip paid to the miner)
+```
+
+Full protocol documentation: [XRC_Smart_Contracts.md](XRC_Smart_Contracts.md).

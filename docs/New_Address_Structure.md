@@ -1,5 +1,7 @@
 #### New Address Structure
 
+> [English](New_Address_Structure.md) | [中文](New_Address_Structure_zh.md)
+
 ##### Format: Base58 (similar to Bitcoin)）
 
 Example: 4mvr3DNkpWY9ikpGy4maaMSQqUmXjR2hp
@@ -87,4 +89,3 @@ public static boolean checkBytes24(byte[] data) {
     return Arrays.equals(checksum, actualChecksum);
 }
 ```
-

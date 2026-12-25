@@ -76,7 +76,26 @@ public class Constants {
 
     public static final String CLIENT_NAME = "xdagj";
 
-    public static final String CLIENT_VERSION = System.getProperty("xdagj.version");
+    /**
+     * The launcher passes the version as a system property. A standalone executable jar has no
+     * launcher, so fall back to the implementation version from its manifest. This keeps
+     * {@code xdag_protocolVersion} and the client id populated for {@code java -jar} and direct
+     * classpath launches.
+     */
+    public static final String CLIENT_VERSION = resolveClientVersion();
+
+    private static String resolveClientVersion() {
+        String version = System.getProperty("xdagj.version");
+        if (version != null && !version.isBlank()) {
+            return version;
+        }
+        Package pkg = Constants.class.getPackage();
+        if (pkg != null && pkg.getImplementationVersion() != null
+                && !pkg.getImplementationVersion().isBlank()) {
+            return pkg.getImplementationVersion();
+        }
+        return "development";
+    }
 
     /**
      * Fork height for sync issue resolution
@@ -91,10 +110,18 @@ public class Constants {
         NEW_LINK
     }
 
-    public static final short MAINNET_VERSION = 0;
-    public static final short TESTNET_VERSION = 0;
-    public static final short DEVNET_VERSION = 0;
+    /**
+     * Wire-protocol version. Version 1 is the XRC-capable fork: nodes running the previous
+     * version are rejected during the handshake instead of syncing blocks they cannot validate.
+     */
+    public static final short MAINNET_VERSION = 1;
+    public static final short TESTNET_VERSION = 1;
+    public static final short DEVNET_VERSION = 1;
 
-    public static final XAmount MIN_GAS = XAmount.of(100, XUnit.MILLI_XDAG);
+    /**
+     * Flat anti-spam fee for legacy (non-XRC) account transactions. Contract transactions do not
+     * use this fee: their fee is the gas used multiplied by the gas price, settled inside XRC.
+     */
+    public static final XAmount LEGACY_TRANSFER_FEE = XAmount.of(100, XUnit.MILLI_XDAG);
 
 }

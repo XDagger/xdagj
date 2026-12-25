@@ -35,7 +35,12 @@ public enum Capability {
     /**
      * Represents a light node that only stores block headers
      */
-    LIGHT_NODE;
+    LIGHT_NODE,
+
+    /**
+     * Node executes XRC smart contract transactions (advertised from the XRC release onwards).
+     */
+    SMART_CONTRACT;
 
     /**
      * Creates a Capability enum from a string name

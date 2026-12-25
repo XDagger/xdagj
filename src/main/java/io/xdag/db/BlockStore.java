@@ -44,6 +44,7 @@ public interface BlockStore extends XdagLifecycle {
     byte SNAPSHOT_BOOT = (byte) 0x70;
     byte BLOCK_HEIGHT = (byte) 0x80;
     byte SNAPSHOT_PRESEED = (byte) 0x90;
+    byte SNAPSHOT_HEIGHT = (byte) 0x91;
     byte TX_HISTORY = (byte) 0xa0;
     String SUM_FILE_NAME = "sums.dat";
 
@@ -58,6 +59,14 @@ public interface BlockStore extends XdagLifecycle {
     void saveBlock(Block block);
 
     void saveBlockInfo(BlockInfo blockInfo);
+
+    /**
+     * Deletes an XRC payload block and its indexes. Only blocks that are not part of the main
+     * chain may be deleted; callers must check that the block is an unreferenced payload block.
+     *
+     * @return {@code true} when the block existed and was removed
+     */
+    boolean deletePayloadBlock(Bytes32 hashlow);
 
     void saveOurBlock(int index, byte[] hashlow);
 
@@ -97,6 +106,11 @@ public interface BlockStore extends XdagLifecycle {
     boolean isSnapshotBoot();
 
     void setSnapshotBoot();
+
+    /** Persisted height of the snapshot this node booted from (0 when unknown). */
+    long getSnapshotHeight();
+
+    void saveSnapshotHeight(long height);
 
     // RandomX seed
     void savePreSeed(byte[] preseed);

@@ -34,10 +34,12 @@ import io.xdag.crypto.bip.Bip39Mnemonic;
 import io.xdag.crypto.encoding.Base58;
 import io.xdag.crypto.keys.AddressUtils;
 import io.xdag.crypto.keys.ECKeyPair;
+import io.xdag.db.SnapshotManifest;
 import io.xdag.db.SnapshotStore;
 import io.xdag.db.rocksdb.DatabaseName;
 import io.xdag.db.rocksdb.RocksdbKVSource;
 import io.xdag.db.rocksdb.SnapshotStoreImpl;
+import io.xdag.xrc.XrcContractStore;
 import io.xdag.utils.BytesUtils;
 import io.xdag.utils.XdagTime;
 import org.apache.commons.cli.CommandLine;
@@ -47,6 +49,7 @@ import org.apache.commons.cli.ParseException;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
@@ -488,16 +491,22 @@ public class XdagCli extends Launcher {
         return false;
     }
 
+    /**
+     * Reads a password with echo disabled.
+     *
+     * <p>There is intentionally no fallback to an echoing read: a password typed into a stream
+     * that echoes would end up in the terminal, the scrollback buffer and session recordings. When
+     * no console is attached the caller must supply the password through
+     * {@code XDAGJ_WALLET_PASSWORD} instead.</p>
+     */
     public String readPassword(String prompt) {
         Console console = System.console();
         if (console == null) {
-            if (prompt != null) {
-                System.out.print(prompt);
-                System.out.flush();
-            }
-            return scanner.nextLine();
+            throw new IllegalStateException("No console available for password input; "
+                    + "set XDAGJ_WALLET_PASSWORD instead");
         }
-        return new String(console.readPassword(prompt));
+        char[] password = console.readPassword(prompt);
+        return password == null ? null : new String(password);
     }
 
     public void makeSnapshot(boolean b) {
@@ -505,27 +514,112 @@ public class XdagCli extends Launcher {
         System.out.println("convertXAmount = " + b);
         long start = System.currentTimeMillis();
         this.getConfig().getSnapshotSpec().setSnapshotJ(true);
-        RocksdbKVSource blockSource = new RocksdbKVSource(DatabaseName.TIME.toString());
-        blockSource.setConfig(getConfig());
-        blockSource.init();
-        RocksdbKVSource snapshotSource = new RocksdbKVSource("SNAPSHOT/BLOCKS");
-        snapshotSource.setConfig(getConfig());
-        snapshotSource.init();
-        RocksdbKVSource indexSource = new RocksdbKVSource(DatabaseName.INDEX.toString());
-        indexSource.setConfig(getConfig());
-        indexSource.init();
-        SnapshotStore snapshotStore = new SnapshotStoreImpl(snapshotSource);
+        String storeDir = getConfig().getNodeSpec().getStoreDir();
+        Path staging = SnapshotManifest.stagingDirectory(storeDir);
+        RocksdbKVSource blockSource = null;
+        RocksdbKVSource snapshotSource = null;
+        RocksdbKVSource indexSource = null;
+        try {
+            // Build the whole snapshot in a staging directory. A crash leaves the previous
+            // snapshot untouched and the staging directory can simply be recreated.
+            SnapshotManifest.deleteRecursively(staging);
+            Files.createDirectories(staging);
 
-        snapshotStore.makeSnapshot(blockSource,indexSource,b);
+            blockSource = new RocksdbKVSource(DatabaseName.TIME.toString());
+            blockSource.setConfig(getConfig());
+            blockSource.init();
+            snapshotSource = new RocksdbKVSource(SnapshotManifest.STAGING_DIRECTORY + "/BLOCKS");
+            snapshotSource.setConfig(getConfig());
+            snapshotSource.init();
+            indexSource = new RocksdbKVSource(DatabaseName.INDEX.toString());
+            indexSource.setConfig(getConfig());
+            indexSource.init();
+            SnapshotStore snapshotStore = new SnapshotStoreImpl(snapshotSource);
 
-        Path source = Paths.get(getConfig().getRootDir() + "/rocksdb/xdagdb/ADDRESS");
-        Path target = Paths.get(getConfig().getRootDir() + "/rocksdb/xdagdb/SNAPSHOT/ADDRESS");
-        copyDir(source.toString(),target.toString());
-        long end = System.currentTimeMillis();
-        System.out.println("make snapshot done");
-        System.out.println("time：" + (end - start) + "ms");
-        System.out.println("snapshot height: " + snapshotStore.getHeight());
-        System.out.println("next start frame: " + Long.toHexString(XdagTime.getEndOfEpoch(snapshotStore.getNextTime()) + 1));
+            snapshotStore.makeSnapshot(blockSource, indexSource, b);
+
+            // Addresses and contract state belong to the same height as the block snapshot. They
+            // are copied while the node is stopped (makeSnapshot runs before the kernel starts).
+            SnapshotManifest.copyRecursively(Paths.get(storeDir, DatabaseName.ADDRESS.toString()),
+                    staging.resolve(DatabaseName.ADDRESS.toString()));
+            long xrcLastAppliedHeight = readXrcLastAppliedHeight();
+            SnapshotManifest.copyRecursively(Paths.get(storeDir, DatabaseName.CONTRACT.toString()),
+                    staging.resolve(DatabaseName.CONTRACT.toString()));
+
+            String xrcStateDigest = readXrcStateDigest();
+            SnapshotManifest manifest = new SnapshotManifest(snapshotStore.getHeight(),
+                    snapshotStore.getNextTime(), true, xrcLastAppliedHeight,
+                    getConfig().getNetwork().toString(),
+                    getConfig().getXrcSpec().getXrcChainId(), xrcStateDigest);
+            // The RocksDB instances must be closed before their directories are moved.
+            closeQuietly(snapshotSource, indexSource, blockSource);
+            snapshotSource = null;
+            indexSource = null;
+            blockSource = null;
+            SnapshotManifest.commitStaging(storeDir, manifest);
+
+            long end = System.currentTimeMillis();
+            System.out.println("make snapshot done");
+            System.out.println("time：" + (end - start) + "ms");
+            System.out.println("snapshot height: " + manifest.getHeight());
+            System.out.println("xrc last applied height: " + manifest.getXrcLastAppliedHeight());
+            System.out.println("next start frame: "
+                    + Long.toHexString(XdagTime.getEndOfEpoch(manifest.getTime()) + 1));
+        } catch (Exception e) {
+            System.out.println("make snapshot failed: " + e.getMessage());
+            throw new IllegalStateException("snapshot creation failed", e);
+        } finally {
+            closeQuietly(snapshotSource, indexSource, blockSource);
+        }
+    }
+
+    private static void closeQuietly(RocksdbKVSource... sources) {
+        for (RocksdbKVSource source : sources) {
+            if (source != null) {
+                try {
+                    source.close();
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+            }
+        }
+    }
+
+    /**
+     * Reads the contract state height that belongs to the snapshot. A node that never activated
+     * XRC has no contract state and records {@code -1}.
+     */
+    private long readXrcLastAppliedHeight() {
+        RocksdbKVSource contractSource = new RocksdbKVSource(DatabaseName.CONTRACT.toString());
+        contractSource.setConfig(getConfig());
+        contractSource.init();
+        try {
+            XrcContractStore store = new XrcContractStore(contractSource);
+            byte[] raw = store.getMeta(XrcContractStore.META_LAST_HEIGHT);
+            if (raw == null || raw.length == 0) {
+                return -1;
+            }
+            return org.apache.tuweni.bytes.Bytes.wrap(raw).toLong();
+        } finally {
+            contractSource.close();
+        }
+    }
+
+    /**
+     * Reads the contract state digest that belongs to the snapshot. An empty or pre-activation
+     * database records the all-zero digest, matching the engine's initial state.
+     */
+    private String readXrcStateDigest() {
+        RocksdbKVSource contractSource = new RocksdbKVSource(DatabaseName.CONTRACT.toString());
+        contractSource.setConfig(getConfig());
+        contractSource.init();
+        try {
+            XrcContractStore store = new XrcContractStore(contractSource);
+            byte[] raw = store.getMeta(XrcContractStore.META_STATE_DIGEST);
+            return org.bouncycastle.util.encoders.Hex.toHexString(raw == null ? new byte[32] : raw);
+        } finally {
+            contractSource.close();
+        }
     }
 
     /**

@@ -37,15 +37,20 @@ import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.logging.LogLevel;
 import io.netty.handler.logging.LoggingHandler;
+import io.netty.handler.ssl.SslContext;
+import io.netty.handler.ssl.SslContextBuilder;
 import io.xdag.config.spec.RPCSpec;
 import io.xdag.rpc.api.XdagApi;
 import io.xdag.rpc.server.handler.CorsHandler;
 import io.xdag.rpc.server.handler.JsonRequestHandler;
 import io.xdag.rpc.server.handler.JsonRpcHandler;
 import io.xdag.rpc.server.handler.JsonRpcRequestHandler;
+import io.xdag.rpc.server.handler.RpcSecurityHandler;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.File;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -56,6 +61,7 @@ public class JsonRpcServer {
     private Channel channel;
     private EventLoopGroup bossGroup;
     private EventLoopGroup workerGroup;
+    private SslContext sslContext;
 
 
     public JsonRpcServer(final RPCSpec rpcSpec, final XdagApi xdagApi) {
@@ -69,18 +75,27 @@ public class JsonRpcServer {
             List<JsonRpcRequestHandler> handlers = new ArrayList<>();
             handlers.add(new JsonRequestHandler(xdagApi));
 
-            // Create SSL context (if HTTPS is enabled)
-//            final SslContext sslCtx;
-//            if (rpcSpec.isRpcEnableHttps()) {
-//                File certFile = new File(rpcSpec.getRpcHttpsCertFile());
-//                File keyFile = new File(rpcSpec.getRpcHttpsKeyFile());
-//                if (!certFile.exists() || !keyFile.exists()) {
-//                    throw new RuntimeException("SSL certificate or key file not found");
-//                }
-//                sslCtx = SslContextBuilder.forServer(certFile, keyFile).build();
-//            } else {
-//                sslCtx = null;
-//            }
+            // Refuse to expose an unauthenticated plaintext endpoint on a public interface. The
+            // default configuration binds to loopback, so this only affects operators who
+            // deliberately widen the bind address.
+            validateExposure();
+
+            // Create the TLS context (if HTTPS is enabled)
+            if (rpcSpec.isRpcEnableHttps()) {
+                File certFile = new File(rpcSpec.getRpcHttpsCertFile());
+                File keyFile = new File(rpcSpec.getRpcHttpsKeyFile());
+                if (!certFile.isFile() || !keyFile.isFile()) {
+                    throw new IllegalStateException("RPC TLS is enabled but the certificate ("
+                            + certFile + ") or key (" + keyFile + ") file does not exist");
+                }
+                sslContext = SslContextBuilder.forServer(certFile, keyFile).build();
+            }
+
+            // Sharable handlers are created once: the security handler owns the per-client token
+            // buckets, so creating one per channel would reset the rate limit for every connection.
+            CorsHandler corsHandler = new CorsHandler(rpcSpec.getRpcHttpCorsOrigins());
+            RpcSecurityHandler securityHandler = new RpcSecurityHandler(rpcSpec);
+            JsonRpcHandler jsonRpcHandler = new JsonRpcHandler(rpcSpec, handlers);
 
             // Create event loop groups
             bossGroup = new MultiThreadIoEventLoopGroup(rpcSpec.getRpcHttpBossThreads(),
@@ -97,28 +112,74 @@ public class JsonRpcServer {
                         @Override
                         protected void initChannel(SocketChannel ch) {
                             ChannelPipeline p = ch.pipeline();
-                            
-                            // SSL
-//                            if (sslCtx != null) {
-//                                p.addLast(sslCtx.newHandler(ch.alloc()));
-//                            }
+
+                            // TLS
+                            if (sslContext != null) {
+                                p.addLast(sslContext.newHandler(ch.alloc()));
+                            }
 
                             // HTTP codec
                             p.addLast(new HttpServerCodec());
                             // HTTP message aggregator
                             p.addLast(new HttpObjectAggregator(rpcSpec.getRpcHttpMaxContentLength()));
                             // CORS handler
-                            p.addLast(new CorsHandler(rpcSpec.getRpcHttpCorsOrigins()));
+                            p.addLast(corsHandler);
+                            // Authentication and rate limiting
+                            p.addLast(securityHandler);
                             // JSON-RPC handler
-                            p.addLast(new JsonRpcHandler(rpcSpec, handlers));
+                            p.addLast(jsonRpcHandler);
                         }
                     });
-            log.info("---------HTTP Host:{}, HTTP Port:{}",rpcSpec.getRpcHttpHost(), rpcSpec.getRpcHttpPort());
+            String scheme = sslContext == null ? "http" : "https";
+            log.info("---------JSON-RPC {} Host:{}, Port:{}, auth:{}, cors:{}", scheme,
+                    rpcSpec.getRpcHttpHost(), rpcSpec.getRpcHttpPort(),
+                    isAuthEnabled() ? "bearer token" : "disabled",
+                    rpcSpec.getRpcHttpCorsOrigins() == null || rpcSpec.getRpcHttpCorsOrigins().isBlank()
+                            ? "same-origin only" : rpcSpec.getRpcHttpCorsOrigins());
             channel = b.bind(InetAddress.getByName(rpcSpec.getRpcHttpHost()), rpcSpec.getRpcHttpPort()).sync().channel();
         } catch (Exception e) {
             stop();
             throw new RuntimeException("Failed to start JSON-RPC server", e);
         }
+    }
+
+    /**
+     * Whether the configured token enables request authentication.
+     */
+    public boolean isAuthEnabled() {
+        String token = rpcSpec.getRpcAuthToken();
+        return token != null && !token.isBlank();
+    }
+
+    /**
+     * Rejects a public bind that would expose an unauthenticated plaintext JSON-RPC endpoint.
+     * Loopback binds, TLS endpoints and authenticated endpoints are allowed.
+     */
+    private void validateExposure() throws java.net.UnknownHostException {
+        InetAddress address = InetAddress.getByName(rpcSpec.getRpcHttpHost());
+        if (address.isLoopbackAddress()) {
+            return;
+        }
+        if (!rpcSpec.isRpcEnableHttps()) {
+            throw new IllegalStateException("Refusing to bind the JSON-RPC server to the public "
+                    + "address " + rpcSpec.getRpcHttpHost() + " without TLS. Set rpc.enableHttps "
+                    + "with rpc.https.certFile/rpc.https.keyFile, or bind rpc.http.host to 127.0.0.1 "
+                    + "and put the node behind an authenticating reverse proxy.");
+        }
+        if (!isAuthEnabled()) {
+            throw new IllegalStateException("Refusing to bind the JSON-RPC server to the public "
+                    + "address " + rpcSpec.getRpcHttpHost() + " without rpc.auth.token");
+        }
+    }
+
+    /**
+     * The port the server is actually listening on, or the configured port before startup.
+     */
+    public int getBoundPort() {
+        if (channel != null && channel.localAddress() instanceof InetSocketAddress address) {
+            return address.getPort();
+        }
+        return rpcSpec.getRpcHttpPort();
     }
 
     public void stop() {
@@ -134,5 +195,6 @@ public class JsonRpcServer {
             workerGroup.shutdownGracefully();
             workerGroup = null;
         }
+        sslContext = null;
     }
 }

@@ -27,15 +27,28 @@ import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.ParseException;
 import org.junit.Test;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class LauncherTest {
 
     @Test
-    public void testPasswordOption() throws ParseException {
+    public void testPasswordOptionIsRejected() {
         Launcher launcher = new Launcher();
-        CommandLine cmd = launcher.parseOptions(new String[]{"--password", "123"});
-        assertTrue(cmd.hasOption("password"));
+        try {
+            launcher.parseOptions(new String[]{"--password", "123"});
+            fail("the wallet password must not be accepted as a process argument");
+        } catch (ParseException expected) {
+            assertTrue(expected.getMessage().contains("XDAGJ_WALLET_PASSWORD"));
+        }
+    }
+
+    @Test
+    public void testOtherOptionsAreAccepted() throws ParseException {
+        Launcher launcher = new Launcher();
+        CommandLine cmd = launcher.parseOptions(new String[]{});
+        assertFalse(cmd.hasOption("password"));
     }
 
 }

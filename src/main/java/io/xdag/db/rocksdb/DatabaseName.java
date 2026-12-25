@@ -50,5 +50,10 @@ public enum DatabaseName {
 
     ADDRESS,
 
-    TXHISTORY
+    TXHISTORY,
+
+    /**
+     * Smart contract state (accounts, code, storage, receipts and reorg journals).
+     */
+    CONTRACT
 }

@@ -24,6 +24,7 @@
 
 package io.xdag.config;
 
+import io.xdag.Network;
 import io.xdag.config.spec.*;
 import io.xdag.core.XAmount;
 import io.xdag.core.XdagField;
@@ -41,6 +42,11 @@ public interface Config {
      * Get the configuration file name
      */
     String getConfigName();
+
+    /**
+     * Get the network this configuration belongs to.
+     */
+    Network getNetwork();
 
     /**
      * Get the client identifier
@@ -151,6 +157,11 @@ public interface Config {
      * Get the fund specification configuration
      */
     FundSpec getFundSpec();
+
+    /**
+     * Get the XRC smart contract configuration.
+     */
+    XrcSpec getXrcSpec();
 
     String getNodeTag();
 

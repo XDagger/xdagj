@@ -25,88 +25,102 @@
 package io.xdag.utils;
 
 import java.math.BigInteger;
-import org.apache.commons.lang3.StringUtils;
 
 /**
- * Utility class for numeric and hex string conversions
+ * Small numeric helpers used by the embedded EVM and the XRC transaction layer.
+ *
+ * <p>The original XDAGJ EVM was based on an older utility class with the same name. Only the
+ * functions that are actually required by the VM are kept here, implemented without external
+ * dependencies.</p>
  */
-public class Numeric {
+public final class Numeric {
 
-    private static final String HEX_PREFIX = "0x";
     private static final char[] HEX_CHAR_MAP = "0123456789abcdef".toCharArray();
 
     private Numeric() {
     }
 
-    /**
-     * Removes "0x" prefix from hex string if present
-     */
     public static String cleanHexPrefix(String input) {
-        if (containsHexPrefix(input)) {
-            return input.substring(2);
-        } else {
-            return input;
-        }
+        return containsHexPrefix(input) ? input.substring(2) : input;
     }
 
-    /**
-     * Checks if string starts with "0x" prefix
-     */
     public static boolean containsHexPrefix(String input) {
-        return !StringUtils.isEmpty(input)
-                && input.length() > 1
-                && input.charAt(0) == '0'
-                && input.charAt(1) == 'x';
+        return input != null && input.length() > 1 && input.charAt(0) == '0' && input.charAt(1) == 'x';
     }
 
-    /**
-     * Converts byte array to BigInteger
-     */
     public static BigInteger toBigInt(byte[] value) {
         return new BigInteger(1, value);
     }
 
-    /**
-     * Converts hex string to BigInteger, handling "0x" prefix
-     */
+    public static BigInteger toBigInt(byte[] value, int offset, int length) {
+        byte[] copy = new byte[length];
+        System.arraycopy(value, offset, copy, 0, length);
+        return toBigInt(copy);
+    }
+
     public static BigInteger toBigInt(String hexValue) {
-        String cleanValue = cleanHexPrefix(hexValue);
-        return toBigIntNoPrefix(cleanValue);
+        return new BigInteger(cleanHexPrefix(hexValue), 16);
     }
 
-    /**
-     * Converts hex string without prefix to BigInteger
-     */
-    public static BigInteger toBigIntNoPrefix(String hexValue) {
-        return new BigInteger(hexValue, 16);
+    public static BigInteger toBI(byte[] data) {
+        return new BigInteger(1, data);
     }
 
-    /**
-     * Converts byte array to hex string with offset and length
-     */
-    public static String toHexString(byte[] input, int offset, int length, boolean withPrefix) {
-        final String output = new String(toHexCharArray(input, offset, length, withPrefix));
-        return withPrefix ? HEX_PREFIX + output : output;
+    public static BigInteger toBI(long data) {
+        return BigInteger.valueOf(data);
     }
 
-    /**
-     * Helper method to convert byte array to hex char array
-     */
-    private static char[] toHexCharArray(byte[] input, int offset, int length, boolean withPrefix) {
-        final char[] output = new char[length << 1];
-        for (int i = offset, j = 0; i < length; i++, j++) {
-            final int v = input[i] & 0xFF;
-            output[j++] = HEX_CHAR_MAP[v >>> 4];
-            output[j] = HEX_CHAR_MAP[v & 0x0F];
+    public static byte[] bigIntegerToBytes(BigInteger value, int numBytes) {
+        byte[] src = value.toByteArray();
+        boolean onlySignByte = src.length > 1 && src[0] == 0;
+        int length = onlySignByte ? src.length - 1 : src.length;
+        int srcPos = onlySignByte ? 1 : 0;
+        if (length > numBytes) {
+            throw new IllegalArgumentException("Value is too large for " + numBytes + " bytes");
         }
-        return output;
+        byte[] dest = new byte[numBytes];
+        System.arraycopy(src, srcPos, dest, numBytes - length, length);
+        return dest;
     }
 
-    /**
-     * Converts byte array to hex string with "0x" prefix
-     */
+    public static byte[] bigIntegerToBytes32(BigInteger b) {
+        return bigIntegerToBytes(b, 32);
+    }
+
     public static String toHexString(byte[] input) {
-        return toHexString(input, 0, input.length, true);
+        return toHexString(input, true);
     }
 
+    public static String toHexString(byte[] input, boolean withPrefix) {
+        StringBuilder sb = new StringBuilder(withPrefix ? 2 + input.length * 2 : input.length * 2);
+        if (withPrefix) {
+            sb.append("0x");
+        }
+        for (byte b : input) {
+            sb.append(HEX_CHAR_MAP[(b & 0xff) >>> 4]);
+            sb.append(HEX_CHAR_MAP[b & 0x0f]);
+        }
+        return sb.toString();
+    }
+
+    public static boolean isZero(BigInteger value) {
+        return value.signum() == 0;
+    }
+
+    public static boolean isLessThan(BigInteger valueA, BigInteger valueB) {
+        return valueA.compareTo(valueB) < 0;
+    }
+
+    public static boolean isCovers(BigInteger covers, BigInteger value) {
+        return covers.compareTo(value) >= 0;
+    }
+
+    public static boolean isNotCovers(BigInteger covers, BigInteger value) {
+        return covers.compareTo(value) < 0;
+    }
+
+    public static int addSafely(int a, int b) {
+        long res = (long) a + b;
+        return res > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) res;
+    }
 }

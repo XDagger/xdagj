@@ -26,7 +26,11 @@ package io.xdag.cli;
 
 import io.xdag.Kernel;
 import io.xdag.core.AbstractXdagLifecycle;
+import java.lang.reflect.Field;
+import java.util.logging.Level;
 import lombok.extern.slf4j.Slf4j;
+import org.jline.builtins.telnet.ConnectionManager;
+import org.jline.builtins.telnet.PortListener;
 import org.jline.builtins.telnet.Telnet;
 import org.jline.terminal.Terminal;
 import org.jline.terminal.TerminalBuilder;
@@ -60,12 +64,18 @@ public class TelnetServer extends AbstractXdagLifecycle {
      */
     @Override
     protected void doStart() {
+        String password = kernel.getConfig().getAdminSpec().getAdminTelnetPassword();
+        if (password == null || password.isEmpty()) {
+            log.warn("Admin telnet server is disabled: admin.telnet.password is not configured");
+            return;
+        }
         try {
             terminal = TerminalBuilder.builder().build();
             xShell = new Shell();
             xShell.setKernel(kernel);
             telnetServer = new Telnet(terminal, xShell);
-            telnetServer.telnetd(new String[]{"-i" + ip, "-p" + port, "start"});
+            // JLine's telnetd argument parser expects argv[0] to be the command name.
+            telnetServer.telnetd(new String[]{"telnetd", "-i" + ip, "-p" + port, "start"});
         } catch (Exception e) {
             log.error(e.getMessage(), e);
         }
@@ -74,12 +84,66 @@ public class TelnetServer extends AbstractXdagLifecycle {
     @Override
     protected void doStop() {
         if (telnetServer != null) {
+            java.util.logging.Logger connectionLog =
+                    java.util.logging.Logger.getLogger(ConnectionManager.class.getName());
+            java.util.logging.Logger portLog =
+                    java.util.logging.Logger.getLogger(PortListener.class.getName());
+            java.util.logging.Logger ioLog =
+                    java.util.logging.Logger.getLogger("org.jline.builtins.telnet.TelnetIO");
+            Level connectionLevel = connectionLog.getLevel();
+            Level portLevel = portLog.getLevel();
+            Level ioLevel = ioLog.getLevel();
             try {
-                terminal.close();
-                telnetServer.telnetd(new String[]{"stop"});
+                // Waking the housekeeper makes its sleep throw and stop() interrupt the listener
+                // join. Those expected shutdown interrupts are not useful error reports.
+                connectionLog.setLevel(Level.OFF);
+                portLog.setLevel(Level.OFF);
+                ioLog.setLevel(Level.OFF);
+                // JLine's telnetd argument parser expects argv[0] to be the command name.
+                wakeTelnetHousekeepingThread();
+                telnetServer.telnetd(new String[]{"telnetd", "stop"});
             } catch (Exception e) {
                 log.error(e.getMessage(), e);
+            } finally {
+                connectionLog.setLevel(connectionLevel);
+                portLog.setLevel(portLevel);
+                ioLog.setLevel(ioLevel);
             }
+            if (terminal != null) {
+                try {
+                    terminal.close();
+                } catch (Exception e) {
+                    log.error(e.getMessage(), e);
+                }
+            }
+            telnetServer = null;
+            terminal = null;
+        }
+    }
+
+    /**
+     * JLine's telnet ConnectionManager joins its housekeeping thread while stopping, and that
+     * thread sleeps for 60 seconds between checks. When {@code terminate} is entered through a
+     * telnet connection, stopping synchronously would therefore block the command for up to a
+     * minute. Wake the housekeeper so the join returns immediately; the JLine version is pinned in
+     * the build, and a reflective failure still falls back to the normal stop path.
+     */
+    private void wakeTelnetHousekeepingThread() {
+        try {
+            Field managerField = Telnet.class.getDeclaredField("connectionManager");
+            managerField.setAccessible(true);
+            Object manager = managerField.get(telnetServer);
+            if (manager == null) {
+                return;
+            }
+            Field threadField = ConnectionManager.class.getDeclaredField("thread");
+            threadField.setAccessible(true);
+            Object housekeeper = threadField.get(manager);
+            if (housekeeper instanceof Thread thread) {
+                thread.interrupt();
+            }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            log.debug("Could not wake the JLine telnet housekeeping thread", e);
         }
     }
 

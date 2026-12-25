@@ -1,5 +1,7 @@
 # XDAGJ Test Network Access Tutorial
 
+> [English](XDAGJ_TestNet_Tutorial_en.md) | [中文](XDAGJ_TestNet_Tutorial_zh.md)
+
   - [Wallet Access Tutorial](#wallet-access-tutorial)
     - [MacOS/Linux Command Line Wallet](#macoslinux-command-line-wallet)
       - [MacOS](#MacOS)

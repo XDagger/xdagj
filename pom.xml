@@ -6,7 +6,7 @@
 
     <groupId>io.xdag</groupId>
     <artifactId>xdagj</artifactId>
-    <version>0.8.4</version>
+    <version>1.0.0</version>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -102,7 +102,12 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.5.3</version>
                 <configuration>
-                    <argLine>-javaagent:${project.build.directory}/agents/byte-buddy-agent.jar -Xmx2048m</argLine>
+                    <!-- Test databases are large. Keep temporary files next to the build output
+                         instead of a small system /tmp (often a tmpfs). -->
+                    <argLine>-javaagent:${project.build.directory}/agents/byte-buddy-agent.jar -Xmx2048m -Djava.io.tmpdir=${project.build.directory}</argLine>
+                    <!-- RocksDB does not release native temporary storage until its JVM exits.
+                         A fresh fork per test class bounds disk growth for the full suite. -->
+                    <reuseForks>false</reuseForks>
                     <excludes>
                         <exclude>${surefire.test.excludes}</exclude>
                     </excludes>

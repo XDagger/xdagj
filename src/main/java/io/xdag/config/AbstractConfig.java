@@ -44,7 +44,7 @@ import java.util.*;
 @Slf4j
 @Getter
 @Setter
-public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, RPCSpec, SnapshotSpec, RandomxSpec, FundSpec {
+public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, RPCSpec, SnapshotSpec, RandomxSpec, FundSpec, XrcSpec {
 
     protected String configName;
 
@@ -129,7 +129,12 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
     protected String rpcHttpHost = "127.0.0.1";
     protected int rpcHttpPort = 10001;
     protected boolean rpcEnableHttps = false;
-    protected String rpcHttpCorsOrigins = "*";
+    protected String rpcHttpCorsOrigins = "";
+    protected String rpcAuthToken = "";
+    protected int rpcRateLimitPerSecond = 50;
+    protected int rpcRateLimitBurst = 100;
+    protected int rpcPersonalRateLimitPerSecond = 5;
+    protected int rpcPersonalRateLimitBurst = 10;
     protected String  rpcHttpsCertFile;
     protected String rpcHttpsKeyFile;
     protected int rpcHttpMaxContentLength = 1024 * 1024; // 1MB
@@ -147,6 +152,19 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
 
     // RandomX configuration
     protected boolean flag;
+
+    // XRC smart contract configuration
+    protected boolean xrcEnabled = false;
+    protected long xrcActivationHeight = -1;
+    protected int xrcChainId;
+    protected long xrcMaxGasLimit = 10_000_000L;
+    protected int xrcMaxPayloadChunks = 64;
+    protected long xrcAbortHeight = -1;
+    /**
+     * Keep the full XRC history instead of pruning receipts, journals, gas records and digests.
+     * Local storage policy only.
+     */
+    protected boolean xrcArchiveMode = false;
 
     protected AbstractConfig(String rootDir, String configName, Network network, short networkVersion) {
         this.rootDir = rootDir;
@@ -183,6 +201,11 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
     }
 
     @Override
+    public XrcSpec getXrcSpec() {
+        return this;
+    }
+
+    @Override
     public Network getNetwork() {
         return this.network;
     }
@@ -204,15 +227,23 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
 
     @Override
     public String getClientId() {
-        return String.format("%s/v%s-%s/%s",
+        String clientId = String.format("%s/v%s-%s/%s",
                 Constants.CLIENT_NAME,
                 Constants.CLIENT_VERSION,
                 SystemUtils.OS_NAME,
                 SystemUtils.OS_ARCH);
+        if (xrcEnabled) {
+            // Signed handshake metadata: peers must agree on the XRC chain id and activation height.
+            return io.xdag.net.ForkIdentity.encode(clientId, xrcChainId, xrcActivationHeight);
+        }
+        return clientId;
     }
 
     @Override
     public CapabilityTreeSet getClientCapabilities() {
+        if (xrcEnabled) {
+            return CapabilityTreeSet.of(Capability.FULL_NODE, Capability.LIGHT_NODE, Capability.SMART_CONTRACT);
+        }
         return CapabilityTreeSet.of(Capability.FULL_NODE, Capability.LIGHT_NODE);
     }
 
@@ -236,7 +267,10 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
 
         adminTelnetIp = config.hasPath("admin.telnet.ip") ? config.getString("admin.telnet.ip") : "127.0.0.1";
         adminTelnetPort = config.hasPath("admin.telnet.port") ? config.getInt("admin.telnet.port") : 6001;
-        adminTelnetPassword = config.getString("admin.telnet.password");
+        // No default admin password: an unset value disables administrative commands instead of
+        // silently accepting a well-known default.
+        adminTelnetPassword = config.hasPath("admin.telnet.password")
+                ? config.getString("admin.telnet.password") : "";
 
         poolWhiteIPList = config.hasPath("pool.whiteIPs") ? config.getStringList("pool.whiteIPs") : Collections.singletonList("127.0.0.1");
         log.info("Pool whitelist {}. Any IP allowed? {}", poolWhiteIPList, poolWhiteIPList.contains("0.0.0.0"));
@@ -264,9 +298,39 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
         if (rpcHttpEnabled) {
             rpcHttpHost = config.hasPath("rpc.http.host") ? config.getString("rpc.http.host") : "127.0.0.1";
             rpcHttpPort = config.hasPath("rpc.http.port") ? config.getInt("rpc.http.port") : 10001;
+            rpcEnableHttps = config.hasPath("rpc.enableHttps") && config.getBoolean("rpc.enableHttps");
+            rpcHttpsCertFile = config.hasPath("rpc.https.certFile") ? config.getString("rpc.https.certFile") : null;
+            rpcHttpsKeyFile = config.hasPath("rpc.https.keyFile") ? config.getString("rpc.https.keyFile") : null;
+            rpcHttpCorsOrigins = config.hasPath("rpc.http.corsOrigins") ? config.getString("rpc.http.corsOrigins") : "";
+            rpcAuthToken = config.hasPath("rpc.auth.token") ? config.getString("rpc.auth.token") : "";
+            rpcRateLimitPerSecond = config.hasPath("rpc.rateLimit.perSecond")
+                    ? config.getInt("rpc.rateLimit.perSecond") : 50;
+            rpcRateLimitBurst = config.hasPath("rpc.rateLimit.burst")
+                    ? config.getInt("rpc.rateLimit.burst") : 100;
+            rpcPersonalRateLimitPerSecond = config.hasPath("rpc.rateLimit.personalPerSecond")
+                    ? config.getInt("rpc.rateLimit.personalPerSecond") : 5;
+            rpcPersonalRateLimitBurst = config.hasPath("rpc.rateLimit.personalBurst")
+                    ? config.getInt("rpc.rateLimit.personalBurst") : 10;
+            rpcHttpMaxContentLength = config.hasPath("rpc.http.maxContentLength")
+                    ? config.getInt("rpc.http.maxContentLength") : rpcHttpMaxContentLength;
+            rpcHttpBossThreads = config.hasPath("rpc.http.bossThreads")
+                    ? config.getInt("rpc.http.bossThreads") : rpcHttpBossThreads;
+            rpcHttpWorkerThreads = config.hasPath("rpc.http.workerThreads")
+                    ? config.getInt("rpc.http.workerThreads") : rpcHttpWorkerThreads;
         }
         flag = config.hasPath("randomx.flags.fullmem") && config.getBoolean("randomx.flags.fullmem");
 
+        // XRC smart contract configuration
+        xrcEnabled = config.hasPath("xrc.enabled") && config.getBoolean("xrc.enabled");
+        xrcActivationHeight = config.hasPath("xrc.activationHeight") ? config.getLong("xrc.activationHeight") : -1L;
+        xrcChainId = config.hasPath("xrc.chainId") ? config.getInt("xrc.chainId") : (network == null ? 0 : network.ordinal() + 0x5844);
+        xrcMaxGasLimit = config.hasPath("xrc.maxGasLimit") ? config.getLong("xrc.maxGasLimit") : 10_000_000L;
+        xrcMaxPayloadChunks = config.hasPath("xrc.maxPayloadChunks") ? config.getInt("xrc.maxPayloadChunks") : 64;
+        xrcAbortHeight = config.hasPath("xrc.abortHeight") ? config.getLong("xrc.abortHeight") : -1L;
+        xrcArchiveMode = config.hasPath("xrc.archive") && config.getBoolean("xrc.archive");
+
+        ConsensusParams.validateXrc(network, xrcEnabled, xrcActivationHeight, xrcChainId,
+                xrcMaxGasLimit, xrcMaxPayloadChunks);
     }
 
     @Override
@@ -370,6 +434,21 @@ public class AbstractConfig implements Config, AdminSpec, NodeSpec, WalletSpec, 
 
     @Override
     public String getRpcHttpsKeyFile() {return rpcHttpsKeyFile;}
+
+    @Override
+    public String getRpcAuthToken() {return rpcAuthToken;}
+
+    @Override
+    public int getRpcRateLimitPerSecond() {return rpcRateLimitPerSecond;}
+
+    @Override
+    public int getRpcRateLimitBurst() {return rpcRateLimitBurst;}
+
+    @Override
+    public int getRpcPersonalRateLimitPerSecond() {return rpcPersonalRateLimitPerSecond;}
+
+    @Override
+    public int getRpcPersonalRateLimitBurst() {return rpcPersonalRateLimitBurst;}
 
     @Override
     public boolean isSnapshotEnabled() {

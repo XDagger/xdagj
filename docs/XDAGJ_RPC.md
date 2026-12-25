@@ -1,3 +1,5 @@
+> [English](XDAGJ_RPC.md) | [中文](XDAGJ_RPC_zh.md)
+
 | Function name                     | parameter                                                                                                                     | example                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | describe                                                                                             |
 |-----------------------------------|-------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------|
 | **xdag_getBlockByHash**           | BlockHash(String), Page(String)                                                                                               | Req:  <br />curl http://127.0.0.1:10001/ -s -X POST -H "Content-Type: application/json" --data "{\"jsonrpc\":\"2.0\",\"method\":\"xdag_getBlockByHash\",\"params\":[\"55Tffne2cwGSDRJU3kouvZfRNjk19ZaE7\",\"1\"],\"id\":1}"   <br />Resp:  <br />{"jsonrpc":"2.0","id":1,"result":{"height":0,"balance":"6912.000000000","blockTime":1689139840000,"timeStamp":1729679196160,"state":"Accepted","hash":null,"address":"55Tffne2cwGSDRJU3kouvZfRNjk19ZaE7","remark":null,"diff":null,"type":"Wallet","flags":null,"totalPage":1,"refs":null,"transactions":[{"direction":0,"hashlow":"0000000000000000bf32a3dcbf86f0f581fa813ed00ff86a3e5358d1a1c5c61c","address":"HMbFodFYUz5q+A/QPoH6gfXwhr/cozK/","amount":"640.000000000","time":1690418353515,"remark":"old balance to new address\u0000\u0000\u0000\u0000\u0000\u0000"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Enter blockhash & page to return the block information                                               |
@@ -22,5 +24,95 @@
 | **xdag_poolConfig**               | **Abandon in XDAGj V0.7.0, move to XDAGPool-Go**                                                                              | Req:  <br />curl http://127.0.0.1:10001/ -s -X POST -H "Content-Type: application/json" --data "{\"jsonrpc\":\"2.0\",\"method\":\"xdag_poolConfig\",\"params\":[],\"id\":1}"  <br />Resp:  <br />{"jsonrpc":"2.0","id":1,"result":{"poolIp":"127.0.0.1","poolPort":7001,"nodeIp":"127.0.0.1","nodePort":8001,"globalMinerLimit":8192,"maxConnectMinerPerIp":256,"maxMinerPerAccount":256,"poolFeeRation":"5.0","poolRewardRation":"5.0","poolDirectRation":"5.0","poolFundRation":"5.0"}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Used to get pool config                                                                              |
 | **xdag_updatePoolConfig**         | **Abandon in XDAGj V0.7.0, move to XDAGPool-Go**                                                                              | Req:  <br />curl http://127.0.0.1:10001/ -s -X POST -H "Content-Type: application/json" --data "{\"jsonrpc\":\"2.0\",\"method\":\"xdag_updatePoolConfig\",\"params\":[{\"poolFeeRation\":\"12\",\"poolRewardRation\":\"11\",\"poolDirectRation\":\"13\",\"poolFundRation\":\"14.2\"},\"password\"],\"id\":1}"  <br />Resp:  <br />{"jsonrpc":"2.0","id":1,"result":"Success"}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Used to update award configuration                                                                   |
 
+---
 
+## XRC smart contract methods (XDAGJ v1.0.0+)
 
+These methods are available when the node runs with `xrc.enabled = true`. They are read-only except
+that they may execute the EVM in a transient state overlay (nothing is persisted).
+
+| Method | Params | Description |
+|---|---|---|
+| `xdag_xrcStatus` | none | Activation height, chainId, pinned EVM version, base fee, block gas limit/target, last block gas used, payload limits, last applied height and state digest |
+| `xdag_getContractCode` | `address` | Deployed bytecode as `0x` hex (empty when there is no code) |
+| `xdag_getContractStorage` | `address`, `slot`, `[blockTag]` | 32-byte storage value as `0x` hex (zero when unset) |
+| `xdag_getContractAccount` | `address`, `[blockTag]` | `exists`, EVM `nonce`, `codeSize`, ledger balance in native units, ledger nonce |
+| `xdag_callContract` | `from`, `to`, `data`, `gas`, `value`, `[blockTag]` | Read-only call (`eth_call` equivalent); `value` is in native units (1 XDAG = 2^32) |
+| `xdag_getXrcReceipt` | `txHash` | Persisted receipt: `success`, `gasUsed`, `gasPrice`, `feePaid`, `feeBurned`, `minerFee`, `returnData`, `logs`, `error`, `contractAddress` |
+| `xdag_estimateContractGas` | `from`, `to`, `data`, `value` | Gas estimate with a 12.5% + 5000 margin |
+| `xdag_gasPrice` | – | `baseFee`, `suggestedGasPrice`, `minBaseFee`, `baseFeeBurned`, `blockGasLimit`, `blockGasTarget`, `lastBlockGasUsed`, `maxGasPrice` |
+| `xdag_personal_deployContract` | `initCodeHex`, `gas`, `gasPrice`, `value` | Deploy with the node wallet; returns `[txAddress, contractAddress, txHashHex]` |
+| `xdag_personal_callContract` | `address`, `dataHex`, `gas`, `gasPrice`, `value` | Call with the node wallet; returns `[txAddress, contractAddress, txHashHex]` |
+
+`address` accepts a 20-byte Base58Check XDAG address or `0x` + 40 hex characters.
+`txHash` accepts `0x` + 64 hex characters or a 32-byte Base58Check string.
+
+Read-only guarantees and gas defaults:
+
+- `xdag_callContract`, `xdag_getContractAccount`, `xdag_getContractCode` and
+  `xdag_getContractStorage` never write to the address or contract databases, even on a cache miss.
+- `xdag_callContract` is capped at 1,000,000 gas because it is unauthenticated;
+  `xdag_estimateContractGas` uses the per-transaction cap (10,000,000 gas) so larger deployments
+  can still be estimated.
+- For `xdag_personal_deployContract` / `xdag_personal_callContract`, a blank `gasPrice` (or `"0"`)
+  means "use `xdag_gasPrice.suggestedGasPrice`". A zero bid can never be valid because the base
+  fee is positive.
+- `blockTag` accepts `latest`, `pending`, `safe`, `finalized` or the head height. XDAGJ keeps a
+  single committed state, so a historical height is rejected with an explicit error instead of
+  silently returning head state.
+- `xdag_personal_*` methods no longer accept a wallet passphrase. Unlock the node wallet locally
+  (CLI) before calling them; a passphrase sent in JSON is rejected.
+- All personal methods are rate limited per source address (`rpc.rateLimit.personalPerSecond`,
+  default 5/s with a burst of 10) and repeated authentication failures lock the source address.
+
+RPC transport security:
+
+```conf
+rpc.http.host = 127.0.0.1          # public binds require TLS and rpc.auth.token
+rpc.enableHttps = true
+rpc.https.certFile = /etc/xdag/rpc.crt
+rpc.https.keyFile = /etc/xdag/rpc.key
+rpc.auth.token = <long random token>   # Authorization: Bearer <token>
+rpc.http.corsOrigins = https://wallet.example.com   # empty = no cross-origin access
+```
+
+- Without `rpc.auth.token`, requests are only accepted on a loopback bind. Binding a non-loopback
+  address without TLS and a token makes the node refuse to start the RPC server.
+- Internal errors return a generic `Internal error` message; details stay in the node log.
+- Malformed contract addresses, transaction hashes, storage slots, calldata and init code return
+  `-32602` invalid params. If `xdag_estimateContractGas` cannot complete because contract
+  execution fails, it returns `-32000` with the execution reason.
+- `xdag_getStatus` also reports `burnedSupply` (gas base fees destroyed by the contract engine).
+
+Examples:
+
+```bash
+# subsystem status
+curl -s http://127.0.0.1:10001 -s -X POST -H "Content-Type: application/json" \
+  --data '{"jsonrpc":"2.0","method":"xdag_xrcStatus","params":[],"id":1}'
+# => {"jsonrpc":"2.0","id":1,"result":{"enabled":true,"activationHeight":...,"chainId":22596,
+#      "evmVersion":"byzantium+constantinople","maxGasLimit":10000000,"maxPayloadChunks":64,
+#      "blockGasLimit":30000000,"blockGasTarget":15000000,"baseFee":200,"suggestedGasPrice":225,
+#      "lastBlockGasUsed":...,"lastAppliedHeight":...,"stateDigest":"0x...",
+#      "nativeUnitsPerXdag":"4294967296"}}
+
+# read totalSupply() of an ERC20 contract
+curl -s http://127.0.0.1:10001 -s -X POST -H "Content-Type: application/json" \
+  --data '{"jsonrpc":"2.0","method":"xdag_callContract","params":["","<contract address>","0x18160ddd","500000","0"],"id":2}'
+# => {"jsonrpc":"2.0","id":2,"result":{"success":true,"gasUsed":..., "returnData":"0x...","error":"",
+#      "contract":"0x...","logs":[]}}
+
+# gas market state
+curl -s http://127.0.0.1:10001 -s -X POST -H "Content-Type: application/json" \
+  --data '{"jsonrpc":"2.0","method":"xdag_gasPrice","params":[],"id":3}'
+# => {"jsonrpc":"2.0","id":3,"result":{"baseFee":200,"suggestedGasPrice":225,
+#      "blockGasLimit":30000000,"blockGasTarget":15000000,"lastBlockGasUsed":...,
+#      "minBaseFee":100,"baseFeeBurned":true,
+#      "maxGasPrice":1000000000,"gasPriceUnit":"native XDAG units per gas"}}
+
+# receipt of a deployment / call
+curl -s http://127.0.0.1:10001 -s -X POST -H "Content-Type: application/json" \
+  --data '{"jsonrpc":"2.0","method":"xdag_getXrcReceipt","params":["0x<64 hex tx hash>"],"id":3}'
+```
+
+Full protocol and CLI documentation: [XRC_Smart_Contracts.md](XRC_Smart_Contracts.md).

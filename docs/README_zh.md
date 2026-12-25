@@ -7,13 +7,14 @@
 
 ## 目录
   - [系统环境](#系统环境)
+  - [构建与测试](#构建与测试)
   - [安装与用法](#安装与用法)
   - [发展](#发展)
     - [火星计划](#火星计划)
   - [代码规范](#代码规范)
   - [贡献](#贡献)
   - [赞助](#赞助)
-  - [其他](#其他)
+  - [文档](#文档)
   - [执照](#执照)
 
 ## 系统环境
@@ -29,6 +30,15 @@ Eclipse Temurin™ 21 Latest Releases(https://adoptium.net/temurin/releases/)
 ### Maven 3.9.x 下载
 Apache Maven 3.9.x Latest Releases(https://maven.apache.org/download.cgi)
 
+## 构建与测试
+
+```bash
+mvn -o clean package
+```
+
+`package` 会先运行完整测试，再构建可执行 jar 与分发包。Surefire 将临时 RocksDB 数据库放在
+`target/` 下，该文件系统需要预留数 GB 可用空间。每个测试类使用独立的 JVM，以便在测试类结束时
+释放原生临时数据库；容量较小的 `/tmp` tmpfs 不足以运行完整测试。
 
 ## 安装与用法
 
@@ -79,13 +89,13 @@ XDAGJ教程可以让您快速加入并体验XDAGJ的钱包及挖矿功能，私�
   
 - [x] 规范公私钥格式，遵循BIPXX规范，加入助记词方式生成公私钥对
 
-#### 拓展阶段：XDAGJ & EVM 拓展
+#### 拓展阶段：XDAGJ & XRC
 
 - [x] 修改地址块结构，增加手续费
   
 - [x] 优化改善移动端钱包，提高用户体验
   
-- [ ] 支持XRC协议
+- [x] 支持XRC协议（[智能合约规范](./XRC_Smart_Contracts_zh.md) / [主网升级方案](./XRC_Mainnet_Upgrade_Plan_zh.md) / [v1.0.0 发布说明](./XRC_Release_Notes_v1.0.0_zh.md)）
   
 - [ ] 降低矿池门槛，逐步开放白名单从而实现完全去中心化
 
@@ -153,8 +163,36 @@ XDAGJ教程可以让您快速加入并体验XDAGJ的钱包及挖矿功能，私�
 
 XDAG：+89Zijf2XsXqbdVK7rdfR4F8+RkHkAPh
 
-## 其他
-[XDAGJ Libp2P介绍](./XDAGJ_Networking_Specification.md)
+## 文档
+
+文档默认语言为英文，每篇文档都提供中文版本（英文原版见根目录 [README.md](../README.md)）。
+
+| 主题 | 中文 | English |
+|---|---|---|
+| 项目总览 | [README_zh.md](./README_zh.md) | [README.md](../README.md) |
+| 测试网接入教程 | [XDAGJ_TestNet_Tutorial_zh.md](./XDAGJ_TestNet_Tutorial_zh.md) | [XDAGJ_TestNet_Tutorial_en.md](./XDAGJ_TestNet_Tutorial_en.md) |
+| 私有链搭建教程 | [XDAGJ_Devnet_Tutorial_zh.md](./XDAGJ_Devnet_Tutorial_zh.md) | [XDAGJ_Devnet_Tutorial_en.md](./XDAGJ_Devnet_Tutorial_en.md) |
+| 命令行钱包 | [XDAGJ_Cli_Wallet_zh.md](./XDAGJ_Cli_Wallet_zh.md) | [XDAGJ_Cli_Wallet_en.md](./XDAGJ_Cli_Wallet_en.md) |
+| JSON-RPC 接口 | [XDAGJ_RPC_zh.md](./XDAGJ_RPC_zh.md) | [XDAGJ_RPC.md](./XDAGJ_RPC.md) |
+| RPC 服务教程 | [XDAGJ_RPC_Service_Tutorial_zh.md](./XDAGJ_RPC_Service_Tutorial_zh.md) | [XDAGJ_RPC_Service_Tutorial_en.md](./XDAGJ_RPC_Service_Tutorial_en.md) |
+| 消息编码 | [XDAGJ_Message_Encoding_zh.md](./XDAGJ_Message_Encoding_zh.md) | [XDAGJ_Message_Encoding_en.md](./XDAGJ_Message_Encoding_en.md) |
+| 网络规范 | [XDAGJ_Networking_Specification_zh.md](./XDAGJ_Networking_Specification_zh.md) | [XDAGJ_Networking_Specification.md](./XDAGJ_Networking_Specification.md) |
+| 网络协议 | [XDAGJ_Network_Protocol_zh.md](./XDAGJ_Network_Protocol_zh.md) | [XDAGJ_Network_Protocol_en.md](./XDAGJ_Network_Protocol_en.md) |
+| 时间同步 | [XDAGJ_Time_Synchronization_zh.md](./XDAGJ_Time_Synchronization_zh.md) | [XDAGJ_Time_Synchronization_en.md](./XDAGJ_Time_Synchronization_en.md) |
+| 新地址结构 | [New_Address_Structure_zh.md](./New_Address_Structure_zh.md) | [New_Address_Structure.md](./New_Address_Structure.md) |
+| 快照说明 | [XDAGJ_SNAPSHOT_zh.md](./XDAGJ_SNAPSHOT_zh.md) | [XDAGJ_SNAPSHOT.md](./XDAGJ_SNAPSHOT.md) |
+| Win10 RandomX 环境 | [Win10_Configuration_RandomX_Algorithm_Environment_zh.md](./Win10_Configuration_RandomX_Algorithm_Environment_zh.md) | [Win10_Configuration_RandomX_Algorithm_Environment_en.md](./Win10_Configuration_RandomX_Algorithm_Environment_en.md) |
+| DAG 加密货币论文 | [XDAGJ_A_new_DAG_based_cryptocurrency_zh.md](./XDAGJ_A_new_DAG_based_cryptocurrency_zh.md) | [XDAGJ_A_new_DAG_based_cryptocurrency_en.md](./XDAGJ_A_new_DAG_based_cryptocurrency_en.md)（另有[法文版](./XDAGJ_A_new_DAG_based_cryptocurrency_fr.md)） |
+| XRC 智能合约 | [XRC_Smart_Contracts_zh.md](./XRC_Smart_Contracts_zh.md) | [XRC_Smart_Contracts.md](./XRC_Smart_Contracts.md) |
+| XRC 主网升级 | [XRC_Mainnet_Upgrade_Plan_zh.md](./XRC_Mainnet_Upgrade_Plan_zh.md) | [XRC_Mainnet_Upgrade_Plan.md](./XRC_Mainnet_Upgrade_Plan.md) |
+| XRC 共识参数 | [XRC_Consensus_Params_zh.md](./XRC_Consensus_Params_zh.md) | [XRC_Consensus_Params.md](./XRC_Consensus_Params.md) |
+| XRC v1.0.0 发布说明 | [XRC_Release_Notes_v1.0.0_zh.md](./XRC_Release_Notes_v1.0.0_zh.md) | [XRC_Release_Notes_v1.0.0.md](./XRC_Release_Notes_v1.0.0.md) |
+
+外部资料：
+
+- [XDAG WIKI](https://github.com/XDagger/xdag/wiki)
+- [XDAG 白皮书](https://github.com/XDagger/xdag/blob/master/WhitePaper%20zh-cn.md)
+- [XDAG 协议规范](https://github.com/XDagger/xdag/blob/master/Protocol-cn.md)
 
 [XDAG WIKI](https://github.com/XDagger/xdag/wiki)  
 
@@ -167,5 +205,3 @@ XDAG：+89Zijf2XsXqbdVK7rdfR4F8+RkHkAPh
 
 
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2FXDagger%2Fxdagj.svg?type=large)](https://app.fossa.com/projects/git%2Bgithub.com%2FXDagger%2Fxdagj?ref=badge_large)
-
-

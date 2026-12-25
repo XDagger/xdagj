@@ -170,12 +170,9 @@ public class AddressStoreImpl implements AddressStore {
     public UInt64 getExecutedNonceNum(byte[] address) {
         byte[] key = BytesUtils.merge(EXECUTED_NONCE_NUM, address);
         byte[] processedTxNonce = addressSource.get(key);
-        if(processedTxNonce == null){
-            addressSource.put(key,UInt64.ZERO.toBytes().toArray());
-            return UInt64.ZERO;
-        } else {
-            return UInt64.fromBytes(Bytes.wrap(processedTxNonce));
-        }
+        // Read-only: a missing nonce is zero. Writing the default here would make every read
+        // (including RPC reads) mutate the database.
+        return processedTxNonce == null ? UInt64.ZERO : UInt64.fromBytes(Bytes.wrap(processedTxNonce));
     }
 
     @Override
@@ -193,5 +190,22 @@ public class AddressStoreImpl implements AddressStore {
             }
         }
         addressSource.put(key,now.toBytes().toArray());
+    }
+
+    @Override
+    public UInt64 getBalanceRaw(byte[] address) {
+        byte[] data = addressSource.get(BytesUtils.merge(ADDRESS, address));
+        return data == null ? null : UInt64.fromBytes(Bytes.wrap(data));
+    }
+
+    @Override
+    public void setBalanceRaw(byte[] address, UInt64 balance) {
+        if (address.length != ADDRESS_SIZE) {
+            throw new IllegalArgumentException("address must be " + ADDRESS_SIZE + " bytes");
+        }
+        if (addressSource.get(BytesUtils.merge(ADDRESS, address)) == null) {
+            addAddress(address);
+        }
+        addressSource.put(BytesUtils.merge(ADDRESS, address), balance.toBytes().toArray());
     }
 }

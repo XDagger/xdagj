@@ -28,7 +28,7 @@ import org.junit.Test;
 
 import java.math.BigDecimal;
 
-import static io.xdag.config.Constants.MIN_GAS;
+import static io.xdag.config.Constants.LEGACY_TRANSFER_FEE;
 import static io.xdag.core.XAmount.ZERO;
 import static io.xdag.core.XUnit.*;
 import static org.junit.Assert.*;
@@ -110,7 +110,7 @@ public class XAmountTest {
         XAmount amount2 = XAmount.of(63, XDAG);
         assertFalse(amount1.lessThanOrEqual(amount2));
         XAmount amount3 = XAmount.of(101, MILLI_XDAG);
-        assertFalse(amount3.lessThanOrEqual(MIN_GAS));
+        assertFalse(amount3.lessThanOrEqual(LEGACY_TRANSFER_FEE));
     }
 
     @Test

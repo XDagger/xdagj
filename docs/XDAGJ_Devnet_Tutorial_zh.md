@@ -1,5 +1,7 @@
 # XDAGJ私有链搭建教程
 
+> [English](XDAGJ_Devnet_Tutorial_en.md) | [中文](XDAGJ_Devnet_Tutorial_zh.md)
+
 
   - [系统环境与硬件要求](#系统环境与硬件要求)
   - [构建XDAGJ客户端](#构建XDAGJ客户端)
@@ -71,7 +73,7 @@
 
   ```shell
   cd pool
-  nohup java -jar xdagj-0.8.0-executable.jar > xdagj.log 2>&1 &
+  nohup java -jar xdagj-1.0.0-executable.jar > xdagj.log 2>&1 &
   #等待系统启动完毕，采用telnet接入
   telnet 127.0.0.1:6001
   ```
@@ -114,7 +116,7 @@ node.maxInboundConnectionsPerIp  # 矿池之间允许入站连接数，默认为
 node.whiteIPs                               # 白名单列表，可选。在该列表内的 ip 才允许被连接
 
 # Node RPC Config
-rpc.enabled              # 是否开启 RPC 功能，默认为 true
+rpc.http.enabled         # 是否开启 RPC 功能，默认为 true
 rpc.http.host            # rpc 地址，默认为 127.0.0.1
 rpc.http.port            # rpc http 端口，默认为 10001
 rpc.ws.port             # rpc websocket 端口，默认为 10002
@@ -240,4 +242,3 @@ miner.maxMinerPerAccount       #相同钱包账户允许最多的接入矿工数
 至此，您已经可以使用XDAGJ构建一个属于您独有的私有链环境
 
 您可以对现有的功能进行测试，寻找任何有可能令系统出错或者崩溃的错误。我们非常欢迎您在[Issue](https://github.com/XDagger/xdagj/issues)中提出任何存在的问题或者改进的建议
-

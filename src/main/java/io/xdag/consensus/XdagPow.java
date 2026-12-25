@@ -137,6 +137,11 @@ public class XdagPow implements PoW, Listener, Runnable, XdagLifecycle {
     }
 
     public void newBlock() {
+        io.xdag.xrc.XrcEngine xrcEngine = kernel.getXrcEngine();
+        if (xrcEngine != null && xrcEngine.isStateCorrupted()) {
+            log.error("Contract state is corrupted; block production is stopped until the node is resynced");
+            return;
+        }
         log.debug("Start new block generate....");
         long sendTime = XdagTime.getMainTime();
         resetTimeout(sendTime);

@@ -1825,6 +1825,38 @@ public class BlockchainTest {
     }
 
     @Test
+    public void testUnsignedTransactionIsRejectedBeforeNoParent() {
+        long generateTime = 1600616700000L;
+        ECKeyPair fromKey = ECKeyPair.fromPrivateKey(secretary_1);
+        Block fromAddrBlock = generateAddressBlock(config, fromKey, generateTime);
+
+        Address input = new Address(fromAddrBlock.getHashLow(), XDAG_FIELD_INPUT,
+                XAmount.of(100, XUnit.XDAG), true);
+        Address missing = new Address(HashUtils.sha256(Bytes.of(1)), XDAG_FIELD_IN,
+                XAmount.of(100, XUnit.XDAG), false);
+        List<Address> refs = Lists.newArrayList(missing, input);
+        List<ECKeyPair> keys = Lists.newArrayList(fromKey);
+        long xdagTime = XdagTime.getEndOfEpoch(XdagTime.msToXdagtimestamp(generateTime));
+        // Deliberately not signed: the missing reference must not turn this into NO_PARENT.
+        Block unsigned = new Block(config, xdagTime - 1, refs, null, false, keys, null, 0,
+                XAmount.of(100, XUnit.MILLI_XDAG), UInt64.ONE);
+
+        BlockchainImpl blockchain = new BlockchainImpl(kernel);
+        ImportResult result = blockchain.tryToConnect(unsigned);
+
+        assertSame(INVALID_BLOCK, result);
+        assertEquals("Block's input signature is invalid", result.getErrorInfo());
+    }
+
+    @Test
+    public void testReorgDepthLimitMatchesJournalWindow() {
+        long window = io.xdag.xrc.XrcConstants.JOURNAL_RETENTION_BLOCKS;
+        assertTrue(BlockchainImpl.isReorgWithinJournalWindow(window + 10, 10));
+        assertTrue(BlockchainImpl.isReorgWithinJournalWindow(window + 11, 11));
+        assertFalse(BlockchainImpl.isReorgWithinJournalWindow(window + 11, 10));
+    }
+
+    @Test
     public void testXdagAmount() {
         assertEquals(47201690584L, xdag2amount(10.99).toLong());
         assertEquals(4398046511104L, xdag2amount(1024).toLong());

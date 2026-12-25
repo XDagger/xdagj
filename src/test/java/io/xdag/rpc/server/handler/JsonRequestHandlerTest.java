@@ -32,6 +32,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.apache.tuweni.bytes.Bytes;
 
 import static io.xdag.rpc.server.handler.JsonRpcHandler.MAPPER;
 import static org.junit.Assert.*;
@@ -62,6 +63,15 @@ public class JsonRequestHandlerTest {
         assertTrue("Should support xdag_getBlockByHash", handler.supportsMethod("xdag_getBlockByHash"));
         assertTrue("Should support xdag_getStatus", handler.supportsMethod("xdag_getStatus"));
         assertTrue("Should support xdag_personal_sendTransaction", handler.supportsMethod("xdag_personal_sendTransaction"));
+        assertTrue("Should support xdag_xrcStatus", handler.supportsMethod("xdag_xrcStatus"));
+        assertTrue("Should support xdag_getContractCode", handler.supportsMethod("xdag_getContractCode"));
+        assertTrue("Should support xdag_getContractStorage", handler.supportsMethod("xdag_getContractStorage"));
+        assertTrue("Should support xdag_callContract", handler.supportsMethod("xdag_callContract"));
+        assertTrue("Should support xdag_getXrcReceipt", handler.supportsMethod("xdag_getXrcReceipt"));
+        assertTrue("Should support xdag_estimateContractGas", handler.supportsMethod("xdag_estimateContractGas"));
+        assertTrue("Should support xdag_personal_deployContract", handler.supportsMethod("xdag_personal_deployContract"));
+        assertTrue("Should support xdag_personal_callContract", handler.supportsMethod("xdag_personal_callContract"));
+        assertTrue("Should support xdag_gasPrice", handler.supportsMethod("xdag_gasPrice"));
         assertFalse("Should not support unknown_method", handler.supportsMethod("unknown_method"));
         assertFalse("Should not support null method", handler.supportsMethod(null));
     }
@@ -160,6 +170,149 @@ public class JsonRequestHandlerTest {
 //            assertTrue("Error message should match", e.getMessage().contains("Invalid start time");
 //        }
 //    }
+
+
+    @Test
+    public void testXrcStatusDispatch() throws Exception {
+        java.util.Map<String, Object> status = new java.util.LinkedHashMap<>();
+        status.put("enabled", true);
+        status.put("activationHeight", 100L);
+        when(xdagApi.xdag_xrcStatus()).thenReturn(status);
+
+        JsonRpcRequest request = MAPPER.readValue("""
+                {"jsonrpc":"2.0","method":"xdag_xrcStatus","params":[],"id":"1"}""",
+                JsonRpcRequest.class);
+        request.validate();
+        Object result = handler.handle(request);
+        assertEquals(status, result);
+    }
+
+    @Test
+    public void testCallContractDispatch() throws Exception {
+        java.util.Map<String, Object> callResult = new java.util.LinkedHashMap<>();
+        callResult.put("success", true);
+        when(xdagApi.xdag_callContract(any(), any(), any(), any(), any(), any())).thenReturn(callResult);
+
+        JsonRpcRequest request = MAPPER.readValue("""
+                {"jsonrpc":"2.0","method":"xdag_callContract",
+                 "params":["","0x1111111111111111111111111111111111111111","0x18160ddd","500000","0"],"id":"2"}""",
+                JsonRpcRequest.class);
+        request.validate();
+        assertEquals(callResult, handler.handle(request));
+        verify(xdagApi).xdag_callContract("", "0x1111111111111111111111111111111111111111",
+                "0x18160ddd", "500000", "0", null);
+    }
+
+    @Test
+    public void testPersonalDeployContractDispatch() throws Exception {
+        when(xdagApi.xdag_personal_deployContract(any(), any(), any(), any(), any()))
+                .thenReturn(io.xdag.rpc.model.response.ProcessResponse.builder().code(0).build());
+        JsonRpcRequest request = MAPPER.readValue("""
+                {"jsonrpc":"2.0","method":"xdag_personal_deployContract",
+                 "params":["0x600a","1000000","250","0"],"id":"4"}""",
+                JsonRpcRequest.class);
+        request.validate();
+        assertNotNull(handler.handle(request));
+        verify(xdagApi).xdag_personal_deployContract("0x600a", "1000000", "250", "0", "");
+    }
+
+    @Test
+    public void testPersonalDeployContractRejectsPassphrase() throws Exception {
+        JsonRpcRequest request = MAPPER.readValue("""
+                {"jsonrpc":"2.0","method":"xdag_personal_deployContract",
+                 "params":["0x600a","1000000","250","0","password"],"id":"4"}""",
+                JsonRpcRequest.class);
+        request.validate();
+        try {
+            handler.handle(request);
+            fail("a passphrase must not be accepted over RPC");
+        } catch (JsonRpcException e) {
+            assertEquals(JsonRpcError.ERR_INVALID_PARAMS, e.getCode());
+            assertTrue(e.getMessage().contains("passphrase"));
+        }
+    }
+
+    @Test
+    public void testPersonalCallContractDispatch() throws Exception {
+        when(xdagApi.xdag_personal_callContract(any(), any(), any(), any(), any(), any()))
+                .thenReturn(io.xdag.rpc.model.response.ProcessResponse.builder().code(0).build());
+        JsonRpcRequest request = MAPPER.readValue("""
+                {"jsonrpc":"2.0","method":"xdag_personal_callContract",
+                 "params":["0x1111111111111111111111111111111111111111","0x18160ddd","500000","250","0"],"id":"5"}""",
+                JsonRpcRequest.class);
+        request.validate();
+        assertNotNull(handler.handle(request));
+        verify(xdagApi).xdag_personal_callContract("0x1111111111111111111111111111111111111111",
+                "0x18160ddd", "500000", "250", "0", "");
+    }
+
+    @Test
+    public void testPersonalCallContractRejectsPassphrase() throws Exception {
+        JsonRpcRequest request = MAPPER.readValue("""
+                {"jsonrpc":"2.0","method":"xdag_personal_callContract",
+                 "params":["0x1111111111111111111111111111111111111111","0x18160ddd","500000","250","0","password"],"id":"5"}""",
+                JsonRpcRequest.class);
+        request.validate();
+        try {
+            handler.handle(request);
+            fail("a passphrase must not be accepted over RPC");
+        } catch (JsonRpcException e) {
+            assertEquals(JsonRpcError.ERR_INVALID_PARAMS, e.getCode());
+            assertTrue(e.getMessage().contains("passphrase"));
+        }
+    }
+
+    @Test
+    public void testGetContractStorageBlockTag() throws Exception {
+        when(xdagApi.xdag_getContractStorage(any(), any(), any())).thenReturn("0x" + "00".repeat(32));
+        JsonRpcRequest request = MAPPER.readValue("""
+                {"jsonrpc":"2.0","method":"xdag_getContractStorage",
+                 "params":["0x1111111111111111111111111111111111111111","0x00","latest"],"id":"6"}""",
+                JsonRpcRequest.class);
+        request.validate();
+        assertNotNull(handler.handle(request));
+        verify(xdagApi).xdag_getContractStorage("0x1111111111111111111111111111111111111111",
+                "0x00", "latest");
+    }
+
+    @Test
+    public void testGasPriceDispatch() throws Exception {
+        java.util.Map<String, Object> gas = new java.util.LinkedHashMap<>();
+        gas.put("baseFee", 200);
+        gas.put("blockGasLimit", 30_000_000);
+        when(xdagApi.xdag_gasPrice()).thenReturn(gas);
+
+        JsonRpcRequest request = MAPPER.readValue("""
+                {"jsonrpc":"2.0","method":"xdag_gasPrice","params":[],"id":"6"}""",
+                JsonRpcRequest.class);
+        request.validate();
+        assertEquals(gas, handler.handle(request));
+    }
+
+    @Test
+    public void testGetXrcReceiptDispatch() throws Exception {
+        java.util.Map<String, Object> receipt = new java.util.LinkedHashMap<>();
+        receipt.put("found", false);
+        when(xdagApi.xdag_getXrcReceipt(any())).thenReturn(receipt);
+
+        JsonRpcRequest request = MAPPER.readValue("""
+                {"jsonrpc":"2.0","method":"xdag_getXrcReceipt",
+                 "params":["0x0000000000000000000000000000000000000000000000000000000000000001"],"id":"3"}""",
+                JsonRpcRequest.class);
+        request.validate();
+        assertEquals(receipt, handler.handle(request));
+    }
+
+    @Test
+    public void testContractAddressParse() throws Exception {
+        Bytes fromHex = io.xdag.rpc.api.impl.XdagApiImpl.parseContractAddress(
+                "0x1111111111111111111111111111111111111111");
+        assertEquals(20, fromHex.size());
+        assertEquals("0x1111111111111111111111111111111111111111", fromHex.toHexString());
+        Bytes fromBase58 = io.xdag.rpc.api.impl.XdagApiImpl.parseContractAddress(
+                io.xdag.crypto.encoding.Base58.encodeCheck(fromHex));
+        assertEquals(fromHex, fromBase58);
+    }
 
     @Test(expected = JsonRpcException.class)
     public void testHandleInvalidMethod() throws Exception {
@@ -304,7 +457,7 @@ public class JsonRequestHandlerTest {
             fail("Should throw JsonRpcException for non-numeric page number");
         } catch (JsonRpcException e) {
             assertEquals("Error code should be invalid params", JsonRpcError.ERR_INTERNAL, e.getCode());
-            assertEquals("Error message should match", "Internal error: For input string: \"abc\"", e.getMessage());
+            assertEquals("Error message should match", "Internal error", e.getMessage());
         }
     }
 
@@ -325,7 +478,7 @@ public class JsonRequestHandlerTest {
             fail("Should throw JsonRpcException for non-numeric page size");
         } catch (JsonRpcException e) {
             assertEquals("Error code should be invalid params", JsonRpcError.ERR_INTERNAL, e.getCode());
-            assertEquals("Error message should match", "Internal error: For input string: \"abc\"", e.getMessage());
+            assertEquals("Error message should match", "Internal error", e.getMessage());
         }
     }
 

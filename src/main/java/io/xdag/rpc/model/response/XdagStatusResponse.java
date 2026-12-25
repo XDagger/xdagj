@@ -43,5 +43,7 @@ public class XdagStatusResponse {
 
     private final String ourSupply;
     private final String netSupply;
+    /** Gas base fees destroyed by the contract engine, in XDAG. */
+    private final String burnedSupply;
 
 }

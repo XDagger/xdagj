@@ -669,7 +669,7 @@ public class RpcExamplesTest {
                         "to": "LF82sqRiZuJTDEfQ6GqkE2DpnXrbCu4kK",
                         "value": "100",
                         "remark": "test"
-                    }, "123"],
+                    }],
                     "id": "1"
                 }""";
 
@@ -709,7 +709,7 @@ public class RpcExamplesTest {
                         "value": "100",
                         "remark": "test",
                         "nonce": "1"
-                    }, "123"],
+                    }],
                     "id": "1"
                 }""";
 
@@ -746,7 +746,7 @@ public class RpcExamplesTest {
                         "remark": "test",
                         "nonce": "1",
                         "fee":"0.1"
-                    }, "123"],
+                    }],
                     "id": "1"
                 }""";
 

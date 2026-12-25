@@ -33,6 +33,10 @@ import io.xdag.crypto.encoding.Base58;
 import io.xdag.crypto.exception.AddressFormatException;
 import io.xdag.crypto.keys.AddressUtils;
 import io.xdag.crypto.keys.ECKeyPair;
+import io.xdag.xrc.XrcAccount;
+import io.xdag.xrc.XrcEngine;
+import io.xdag.xrc.XrcReceipt;
+import io.xdag.xrc.XrcService;
 import io.xdag.net.Channel;
 import io.xdag.pool.ChannelSupervise;
 import io.xdag.utils.BasicUtils;
@@ -106,12 +110,21 @@ public class Commands {
                     block.getInfo().getHeight()));
         } else {
             byte[] remark = block.getInfo().getRemark();
+            String remarkText;
+            if (remark != null && remark.length == 32 && remark[0] == 'X' && remark[1] == 'R'
+                    && remark[2] == 'C' && remark[3] == '1') {
+                // XRC contract transaction: the remark is a binary commitment, not a memo
+                remarkText = remark[5] == 1 ? "[XRC deploy]" : "[XRC call]";
+            } else {
+                remarkText = new String(remark == null ? "".getBytes(StandardCharsets.UTF_8) : remark,
+                        StandardCharsets.UTF_8);
+            }
             sbd.append(String.format("%08d   %s   %s   %-8s  %-32s",
                     block.getInfo().getHeight(),
                     hash2Address(block.getHash()),
                     FastDateFormat.getInstance("yyyy-MM-dd HH:mm:ss.SSS").format(time),
                     getStateByFlags(block.getInfo().getFlags()),
-                    new String(remark == null ? "".getBytes(StandardCharsets.UTF_8) : remark, StandardCharsets.UTF_8)));
+                    remarkText));
         }
         return sbd.toString();
     }
@@ -581,7 +594,7 @@ public class Commands {
                 block.getInfo().getRef() == null ? XAmount.ZERO.toDecimal(9, XUnit.XDAG).toPlainString() :  kernel.getBlockStore().getBlockInfoByHash(block.getHashLow()).getFee().toDecimal(9, XUnit.XDAG).toPlainString()
 //                        (getStateByFlags(block.getInfo().getFlags()).equals(MAIN.getDesc()) ? kernel.getBlockStore().getBlockInfoByHash(block.getHashLow()).getFee().toDecimal(9, XUnit.XDAG).toPlainString() :
 //                                (block.getInputs().isEmpty() ? XAmount.ZERO.toDecimal(9, XUnit.XDAG).toPlainString() :
-//                                        MIN_GAS.multiply(block.getOutputs().size()).toDecimal(9, XUnit.XDAG).toPlainString()))
+//                                        LEGACY_TRANSFER_FEE.multiply(block.getOutputs().size()).toDecimal(9, XUnit.XDAG).toPlainString()))
         )
                 + "\n"
                 + (inputs == null ? "" : inputs.toString()) + (outputs == null ? "" : outputs.toString())
@@ -832,5 +845,171 @@ public class Commands {
             }
         }
         return str.append("}");
+    }
+
+    // ------------------------------------------------------------------
+    // XRC smart contracts
+    // ------------------------------------------------------------------
+
+    /**
+     * Prints the smart contract subsystem status.
+     */
+    public String xrcStatus() {
+        XrcEngine engine = kernel.getXrcEngine();
+        if (engine == null) {
+            return "XRC smart contracts are disabled on this node";
+        }
+        StringBuilder sb = new StringBuilder("XRC status:\n");
+        engine.getStatus().forEach((k, v) -> sb.append("  ").append(k).append(" = ").append(v).append("\n"));
+        return sb.toString();
+    }
+
+    /**
+     * Prints the code stored at a contract address.
+     */
+    public String xrcCode(String address) throws AddressFormatException {
+        XrcEngine engine = requireXrcEngine();
+        Bytes contract = io.xdag.rpc.api.impl.XdagApiImpl.parseContractAddress(address);
+        Bytes code = engine.getCode(contract);
+        return "contract: " + Base58.encodeCheck(contract) + "\ncode: " + code.toHexString();
+    }
+
+    /**
+     * Prints a storage slot of a contract.
+     */
+    public String xrcStorage(String address, String slot) throws AddressFormatException {
+        XrcEngine engine = requireXrcEngine();
+        Bytes contract = io.xdag.rpc.api.impl.XdagApiImpl.parseContractAddress(address);
+        byte[] key = BytesUtils.hexStringToBytes(slot.startsWith("0x") ? slot.substring(2) : slot);
+        byte[] padded = new byte[32];
+        System.arraycopy(key, 0, padded, 32 - Math.min(32, key.length), Math.min(32, key.length));
+        io.xdag.evm.DataWord value = engine.getStorage(contract, Bytes32.wrap(padded));
+        return "contract: " + Base58.encodeCheck(contract) + "\nslot " + slot + " = "
+                + (value == null ? Bytes32.ZERO.toHexString() : value.getData().toHexString());
+    }
+
+    /**
+     * Deploys a contract with the default wallet key. The consumed gas is paid to the miner at
+     * the supplied gas price; no ledger fee is charged for contract transactions.
+     */
+    public String xrcDeploy(String initCodeHex, long gasLimit, long gasPrice, long value) throws AddressFormatException {
+        XrcEngine engine = requireXrcEngine();
+        if (gasPrice <= 0) {
+            gasPrice = engine.getSuggestedGasPrice();
+        }
+        if (!kernel.getWallet().isUnlocked()) {
+            return "the node wallet is locked; authenticate before deploying a contract";
+        }
+        ECKeyPair key = kernel.getWallet().getDefKey();
+        byte[] sender = toBytesAddress(key).toArray();
+        UInt64 nonce = kernel.getAddressStore().getTxQuantity(sender).add(UInt64.ONE);
+        try {
+            XrcService service = new XrcService(kernel);
+            XrcService.Submission submission = service.deploy(key, nonce, gasLimit, gasPrice, value,
+                    parseHex(initCodeHex).toArray());
+            if (!service.submit(submission)) {
+                return "deployment transaction was rejected";
+            }
+            return "deployment submitted\n  tx      : " + hash2Address(submission.getTransactionBlock().getHashLow())
+                    + "\n  txHash  : " + submission.getTransactionBlock().getHashLow().toHexString()
+                    + "\n  contract: " + Base58.encodeCheck(submission.getContractAddress())
+                    + "\n  nonce   : " + nonce + "\n  gasLimit: " + gasLimit
+                    + "\n  gasPrice: " + gasPrice + " (native units per gas)"
+                    + "\n  maxCost : " + submission.getMaxGasCost() + " native units";
+        } catch (io.xdag.xrc.XrcValidationException e) {
+            return "invalid contract transaction: " + e.getMessage();
+        }
+    }
+
+    /**
+     * Calls a contract with the default wallet key.
+     */
+    public String xrcCall(String address, String dataHex, long gasLimit, long gasPrice, long value)
+            throws AddressFormatException {
+        XrcEngine engine = requireXrcEngine();
+        if (gasPrice <= 0) {
+            gasPrice = engine.getSuggestedGasPrice();
+        }
+        if (!kernel.getWallet().isUnlocked()) {
+            return "the node wallet is locked; authenticate before calling a contract";
+        }
+        ECKeyPair key = kernel.getWallet().getDefKey();
+        byte[] sender = toBytesAddress(key).toArray();
+        UInt64 nonce = kernel.getAddressStore().getTxQuantity(sender).add(UInt64.ONE);
+        Bytes contract = io.xdag.rpc.api.impl.XdagApiImpl.parseContractAddress(address);
+        try {
+            XrcService service = new XrcService(kernel);
+            XrcService.Submission submission = service.call(key, nonce, contract,
+                    dataHex == null || dataHex.isBlank() ? new byte[0] : parseHex(dataHex).toArray(),
+                    gasLimit, gasPrice, value);
+            if (!service.submit(submission)) {
+                return "contract call transaction was rejected";
+            }
+            return "contract call submitted\n  tx     : " + hash2Address(submission.getTransactionBlock().getHashLow())
+                    + "\n  txHash : " + submission.getTransactionBlock().getHashLow().toHexString()
+                    + "\n  to       : " + Base58.encodeCheck(contract)
+                    + "\n  nonce    : " + nonce
+                    + "\n  gasPrice : " + gasPrice + " (native units per gas)"
+                    + "\n  maxCost  : " + submission.getMaxGasCost() + " native units";
+        } catch (io.xdag.xrc.XrcValidationException e) {
+            return "invalid contract transaction: " + e.getMessage();
+        }
+    }
+
+    /**
+     * Prints the receipt of a contract transaction.
+     */
+    public String xrcReceipt(String txHash) {
+        XrcEngine engine = requireXrcEngine();
+        Bytes32 hash = parseTxHash(txHash);
+        XrcReceipt receipt = engine.getReceipt(hash);
+        if (receipt == null) {
+            return "no XRC receipt found for " + txHash;
+        }
+        StringBuilder sb = new StringBuilder("XRC receipt:\n");
+        sb.append("  tx        : ").append(Bytes.wrap(receipt.getTxHash()).toHexString()).append("\n");
+        sb.append("  height    : ").append(receipt.getMainHeight()).append("\n");
+        sb.append("  op        : ").append(receipt.getOp()).append("\n");
+        sb.append("  success   : ").append(receipt.isSuccess()).append("\n");
+        sb.append("  gasUsed   : ").append(receipt.getGasUsed()).append("\n");
+        sb.append("  gasPrice  : ").append(receipt.getGasPrice()).append(" native/gas\n");
+        sb.append("  feePaid   : ").append(receipt.getFeePaid()).append(" native units\n");
+        sb.append("  feeBurned : ").append(receipt.getFeeBurned()).append(" native units\n");
+        sb.append("  minerFee  : ").append(receipt.getMinerFee()).append(" native units\n");
+        sb.append("  contract  : ").append(Base58.encodeCheck(receipt.getContract())).append("\n");
+        sb.append("  returnData: ").append(receipt.getReturnData().toHexString()).append("\n");
+        if (!receipt.getError().isEmpty()) {
+            sb.append("  error     : ").append(receipt.getError()).append("\n");
+        }
+        sb.append("  logs      : ").append(receipt.getLogs().size()).append("\n");
+        return sb.toString();
+    }
+
+    private XrcEngine requireXrcEngine() {
+        XrcEngine engine = kernel.getXrcEngine();
+        if (engine == null) {
+            throw new IllegalStateException("XRC smart contracts are disabled on this node");
+        }
+        return engine;
+    }
+
+    private static Bytes parseHex(String value) {
+        String trimmed = value.trim();
+        if (!trimmed.startsWith("0x") && !trimmed.startsWith("0X")) {
+            trimmed = "0x" + trimmed;
+        }
+        return Bytes.fromHexString(trimmed);
+    }
+
+    private static Bytes32 parseTxHash(String txHash) {
+        String trimmed = txHash.trim();
+        if (!trimmed.startsWith("0x") && !trimmed.startsWith("0X")) {
+            trimmed = "0x" + trimmed;
+        }
+        Bytes bytes = Bytes.fromHexString(trimmed);
+        if (bytes.size() != 32) {
+            throw new IllegalArgumentException("transaction hash must be 32 bytes");
+        }
+        return Bytes32.wrap(bytes);
     }
 }

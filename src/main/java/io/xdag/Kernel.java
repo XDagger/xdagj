@@ -47,6 +47,7 @@ import io.xdag.pool.WebSocketServer;
 import io.xdag.pool.PoolAwardManagerImpl;
 import io.xdag.rpc.api.XdagApi;
 import io.xdag.rpc.api.impl.XdagApiImpl;
+import io.xdag.xrc.XrcEngine;
 import io.xdag.utils.XdagTime;
 import lombok.Getter;
 import lombok.Setter;
@@ -96,6 +97,9 @@ public class Kernel {
     protected TelnetServer telnetServer;
 
     protected RandomX randomx;
+
+    /** Smart contract engine; null when XRC is disabled for this network. */
+    protected XrcEngine xrcEngine;
 
     // Running status flag
     protected AtomicBoolean isRunning = new AtomicBoolean(false);
@@ -165,6 +169,9 @@ public class Kernel {
         randomx = new RandomX(config);
         randomx.start();
 
+        // Initialize the smart contract engine (before the blockchain, which captures it)
+        xrcEngine = XrcEngine.create(this);
+
         // Initialize blockchain
         blockchain = new BlockchainImpl(this);
         XdagStats xdagStats = blockchain.getXdagStats();
@@ -188,11 +195,13 @@ public class Kernel {
         if (config.getSnapshotSpec().isSnapshotJ()) {
             randomx.randomXLoadingSnapshotJ();
             blockStore.setSnapshotBoot();
+            blockStore.saveSnapshotHeight(config.getSnapshotSpec().getSnapshotHeight());
         } else {
             if (config.getSnapshotSpec().isSnapshotEnabled() && !blockStore.isSnapshotBoot()) {
                 System.out.println("pre seed:" + Bytes.wrap(blockchain.getPreSeed()).toHexString());
                 randomx.randomXLoadingSnapshot(blockchain.getPreSeed(), 0);
                 blockStore.setSnapshotBoot();
+                blockStore.saveSnapshotHeight(config.getSnapshotSpec().getSnapshotHeight());
             } else if (config.getSnapshotSpec().isSnapshotEnabled() && blockStore.isSnapshotBoot()) {
                 System.out.println("pre seed:" + Bytes.wrap(blockchain.getPreSeed()).toHexString());
                 randomx.randomXLoadingForkTimeSnapshot(blockchain.getPreSeed(), 0);
@@ -294,6 +303,12 @@ public class Kernel {
 
         }
         poolAwardManager.stop();
+
+        // The admin listener is a non-daemon thread. Leaving it running keeps the JVM alive after
+        // the terminate command has already stopped the node.
+        if (telnetServer != null) {
+            telnetServer.stop();
+        }
     }
 
     public enum Status {

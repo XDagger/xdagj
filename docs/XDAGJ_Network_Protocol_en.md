@@ -1,5 +1,7 @@
 # Network Protocol
 
+> [English](XDAGJ_Network_Protocol_en.md) | [中文](XDAGJ_Network_Protocol_zh.md)
+
 Clients send messages to peers in order to interact with the blockchain.  These can be
 divided into general peer messages, and consensus methods used by validators for forging blocks.
 

@@ -43,6 +43,14 @@ import io.xdag.crypto.keys.Signer;
 import io.xdag.db.*;
 import io.xdag.db.rocksdb.RocksdbKVSource;
 import io.xdag.db.rocksdb.SnapshotStoreImpl;
+import io.xdag.xrc.XrcBlockContext;
+import io.xdag.xrc.XrcConstants;
+import io.xdag.xrc.XrcEngine;
+import io.xdag.xrc.XrcExecutionResult;
+import io.xdag.xrc.XrcOp;
+import io.xdag.xrc.XrcPayload;
+import io.xdag.xrc.XrcPayloadPool;
+import io.xdag.xrc.XrcRemark;
 import io.xdag.listener.BlockMessage;
 import io.xdag.listener.Listener;
 import io.xdag.listener.PretopMessage;
@@ -108,7 +116,15 @@ public class BlockchainImpl implements Blockchain {
 
     // In-memory pools and maps
     private final LinkedHashMap<Bytes, Block> memOrphanPool = new LinkedHashMap<>();
+    /**
+     * Unsigned payload blocks are buffered here instead of being persisted and relayed for free.
+     * They are promoted to the block store only when a valid transaction references them.
+     */
+    private final XrcPayloadPool payloadPool = new XrcPayloadPool();
     private final Map<Bytes, Integer> memOurBlocks = new ConcurrentHashMap<>();
+
+    // Smart contract engine (null when XRC is disabled)
+    private final XrcEngine xrcEngine;
 
     // Stats and status tracking
     private final XdagStats xdagStats;
@@ -159,12 +175,41 @@ public class BlockchainImpl implements Blockchain {
         this.blockStore = kernel.getBlockStore();
         this.orphanBlockStore = kernel.getOrphanBlockStore();
         this.txHistoryStore = kernel.getTxHistoryStore();
+        this.xrcEngine = kernel.getXrcEngine();
         snapshotHeight = kernel.getConfig().getSnapshotSpec().getSnapshotHeight();
+
+        // The snapshot boot flag is persisted in the INDEX database. The configuration must agree
+        // with the persisted state, otherwise the node would silently run on a different chain.
+        if (blockStore.isSnapshotBoot()) {
+            long persistedHeight = blockStore.getSnapshotHeight();
+            if (!kernel.getConfig().getSnapshotSpec().isSnapshotEnabled()) {
+                throw new IllegalStateException("this database was booted from a snapshot but"
+                        + " snapshots are disabled in the configuration; refusing to start");
+            }
+            if (persistedHeight > 0 && persistedHeight != snapshotHeight) {
+                throw new IllegalStateException("this database was booted from the snapshot at height "
+                        + persistedHeight + " but the configuration requests height " + snapshotHeight
+                        + "; refusing to start on an inconsistent database");
+            }
+        }
 
         // Initialize snapshot if enabled
         if (kernel.getConfig().getSnapshotSpec().isSnapshotEnabled()
                 && kernel.getConfig().getSnapshotSpec().getSnapshotHeight() > 0
                 && !blockStore.isSnapshotBoot()) {
+
+            // A pending snapshot boot must come from a complete, matching snapshot package.
+            SnapshotManifest manifest = SnapshotManifest.load(
+                    kernel.getConfig().getNodeSpec().getStoreDir());
+            if (manifest == null) {
+                throw new IllegalStateException("snapshots are enabled and no snapshot is booted yet,"
+                        + " but no snapshot manifest exists under the store directory");
+            }
+            int expectedChainId = kernel.getConfig().getXrcSpec() == null
+                    ? 0
+                    : kernel.getConfig().getXrcSpec().getXrcChainId();
+            manifest.requireMatches(kernel.getConfig().getSnapshotSpec(),
+                    kernel.getConfig().getNetwork(), expectedChainId);
 
             this.xdagStats = new XdagStats();
             this.xdagTopStatus = new XdagTopStatus();
@@ -280,11 +325,24 @@ public class BlockchainImpl implements Blockchain {
     // Try to connect a new block to the chain
     @Override
     public synchronized ImportResult tryToConnect(Block block) {
+        return tryToConnect(block, null);
+    }
+
+    @Override
+    public synchronized ImportResult tryToConnect(Block block, String originPeer) {
 
         // TODO: if current height is snapshot height, we need change logic to process new block
 
         try {
             ImportResult result = ImportResult.IMPORTED_NOT_BEST;
+
+            // Fail stop: a node whose contract state is inconsistent must not extend the chain.
+            if (xrcEngine != null && xrcEngine.isStateCorrupted()) {
+                result = ImportResult.INVALID_BLOCK;
+                result.setErrorInfo("Contract state is corrupted; resync required");
+                log.error("Rejecting block import: contract state is corrupted and requires a resync");
+                return result;
+            }
 
             // Validate block type
             long type = block.getType() & 0xf;
@@ -335,7 +393,71 @@ public class BlockchainImpl implements Blockchain {
                 updateBlockFlag(block, BI_EXTRA, true);
             }
 
-            if (isTxBlock(block) && XAmount.ZERO.compareTo(getTxFee(block)) == 0) {
+            // Pure XRC payload blocks are unsigned data carriers. Keep them in a bounded memory
+            // pool until a valid transaction references the chain; never store/relay them free.
+            boolean payloadBlock = XrcPayload.isPayloadBlock(block);
+            if (payloadBlock) {
+                return acceptPayloadBlock(block, originPeer);
+            }
+
+            // Verify the signatures that do not depend on referenced blocks before a missing
+            // reference can turn this block into a NO_PARENT/GET_BLOCK request. Unsigned junk must
+            // never enter syncMap or amplify a block request.
+            List<PublicKey> verifiedKeys = block.verifiedKeys();
+            if (!canVerifyInputSignatures(block, verifiedKeys)) {
+                result = ImportResult.INVALID_BLOCK;
+                result.setErrorInfo("Block's input signature is invalid");
+                log.debug("Block's input signature is invalid");
+                return result;
+            }
+
+            // An XRC remark is a reserved namespace. It must carry a fully valid envelope and
+            // payload chain before the zero-ledger-fee path is taken; otherwise it is rejected.
+            boolean xrcTransaction = false;
+            XrcRemark xrcRemark = XrcRemark.parse(block.getInfo() == null ? null : block.getInfo().getRemark());
+            if (xrcRemark != null && xrcEngine != null) {
+                long nextHeight = xdagStats.nmain + 1;
+                if (!xrcEngine.isActivated(nextHeight)) {
+                    long activationHeight = xrcEngine.getActivationHeight();
+                    boolean beforeActivation = activationHeight < 0 || nextHeight < activationHeight;
+                    if (!beforeActivation || xrcEngine.isPrematureXrcTransaction(block)) {
+                        result = ImportResult.INVALID_BLOCK;
+                        result.setErrorInfo("XRC transaction before the activation height");
+                        return result;
+                    }
+                    // Before activation the XRC namespace is not reserved: a legacy remark that
+                    // happens to start with XRC1 must keep pre-XRC remark and fee semantics.
+                } else {
+                    XrcEngine.TxValidation validation = xrcEngine.validateTransaction(block);
+                    if (validation.isIncomplete()) {
+                        // The transaction references this chain; protect its head from unrelated
+                        // LRU pressure until the missing chunks either arrive or the pin expires.
+                        payloadPool.pin(validation.getMissingRef());
+                        result = ImportResult.NO_PARENT;
+                        result.setHashlow(MutableBytes32.wrap(validation.getMissingRef().toArray()));
+                        result.setErrorInfo("Missing XRC payload block " + validation.getMissingRef().toHexString());
+                        return result;
+                    }
+                    if (!validation.isValid()) {
+                        result = ImportResult.INVALID_BLOCK;
+                        result.setErrorInfo("Invalid XRC transaction: " + validation.getError());
+                        return result;
+                    }
+                    if (!hasZeroLedgerAmounts(block)) {
+                        result = ImportResult.INVALID_BLOCK;
+                        result.setErrorInfo("XRC transactions must have zero-valued INPUT/OUTPUT links");
+                        return result;
+                    }
+                    if (validation.getGasPrice() < xrcEngine.getBaseFee()) {
+                        result = ImportResult.INVALID_BLOCK;
+                        result.setErrorInfo("XRC gas price " + validation.getGasPrice()
+                                + " is below the base fee " + xrcEngine.getBaseFee());
+                        return result;
+                    }
+                    xrcTransaction = true;
+                }
+            }
+            if (isTxBlock(block) && !xrcTransaction && XAmount.ZERO.compareTo(getTxFee(block)) == 0) {
                 result = ImportResult.INVALID_BLOCK;
                 result.setErrorInfo("There is a problem with the transaction fee of this transaction block");
                 log.debug("Block's fee is illegal");
@@ -399,8 +521,11 @@ public class BlockchainImpl implements Blockchain {
                                 Base58.encodeCheck(BytesUtils.byte32ToArray(ref.getAddress())));
                         return result;
                     }
-                    // Ensure TX block's input's & output's amount is enough to subtract minGas, Amount must >= 0.1
-                    if (ref != null && (ref.getType() == XDAG_FIELD_INPUT || ref.getType() == XDAG_FIELD_OUTPUT)) {
+                    // Contract transactions carry no ledger fee: gas is settled by the contract
+                    // engine. Their input and change output are zero-valued.
+                    if (xrcTransaction) {
+                        // no ledger fee checks
+                    } else if (ref != null && (ref.getType() == XDAG_FIELD_INPUT || ref.getType() == XDAG_FIELD_OUTPUT)) {
                         if (getTxFee(block).isPositive() && outPutLimit(block).isPositive()) {
                             if (ref.getType() == XDAG_FIELD_INPUT && ref.getAmount().subtract(getTxFee(block)).isNegative()) {
                                 result = ImportResult.INVALID_BLOCK;
@@ -449,8 +574,9 @@ public class BlockchainImpl implements Blockchain {
                 }
             }
 
-            // Validate block inputs
-            if (!canUseInput(block)) {
+            // Validate block inputs (signatures that need the referenced blocks are checked now
+            // that those blocks exist).
+            if (!canUseInput(block, verifiedKeys)) {
                 result = ImportResult.INVALID_BLOCK;
                 result.setHashlow(block.getHashLow());
                 result.setErrorInfo("Block's input can't be used");
@@ -487,7 +613,9 @@ public class BlockchainImpl implements Blockchain {
             }
 
             // Check current main chain
-            checkNewMain();
+            if (!payloadBlock) {
+                checkNewMain();
+            }
 
             // Check if block is ours
             if (checkMineAndAdd(block)) {
@@ -503,12 +631,26 @@ public class BlockchainImpl implements Blockchain {
             processExtraBlock();
 
             // Update main chain based on difficulty
-            if (block.getInfo().getDifficulty().compareTo(xdagTopStatus.getTopDiff()) > 0) {
+            if (!payloadBlock && block.getInfo().getDifficulty().compareTo(xdagTopStatus.getTopDiff()) > 0) {
                 // Fork chain
                 long currentHeight = xdagStats.nmain;
 
                 // Find common ancestor
                 Block blockRef = findAncestor(block, isSyncFixFork(xdagStats.nmain));
+
+                if (xrcEngine != null && xrcEngine.isActivated(currentHeight)) {
+                    long ancestorHeight = blockRef == null ? -1 : blockRef.getInfo().getHeight();
+                    if (!isReorgWithinJournalWindow(currentHeight, ancestorHeight)) {
+                        result = ImportResult.INVALID_BLOCK;
+                        result.setHashlow(block.getHashLow());
+                        result.setErrorInfo("Reorg depth " + (currentHeight - ancestorHeight)
+                                + " exceeds the " + XrcConstants.JOURNAL_RETENTION_BLOCKS
+                                + "-block journal window; resync required");
+                        log.error("Refusing reorg from height {} to {}: deeper than the journal window;"
+                                        + " resync required", currentHeight, ancestorHeight);
+                        return result;
+                    }
+                }
 
                 // Unwind main chain to ancestor
                 unWindMain(blockRef);
@@ -553,6 +695,16 @@ public class BlockchainImpl implements Blockchain {
                 memOrphanPool.put(block.getHashLow(), block);
                 xdagStats.nextra++;
             } else {
+                if (xrcTransaction && !promotePayloadChain(block)) {
+                    // Never store a transaction whose payload chain is incomplete. Otherwise this
+                    // node would later apply it as a failed transaction while nodes that have the
+                    // payload execute it successfully, which is a consensus divergence.
+                    result = ImportResult.ERROR;
+                    result.setErrorInfo("Cannot persist the XRC payload chain; transaction not stored");
+                    log.warn("Rejecting XRC transaction {}: payload chain could not be persisted",
+                            block.getHashLow().toHexString());
+                    return result;
+                }
                 saveBlock(block);
                 dealOrphan(block);
                 incrementNnoref();
@@ -636,7 +788,7 @@ public class BlockchainImpl implements Blockchain {
     public void dealOrphan(Block block) {
         if (kernel.getConfig().getEnableGenerateBlock() && kernel.getPow() != null) {
             UInt64 nonce = UInt64.ZERO;
-            XAmount fee = getTxFee(block);
+            XAmount fee = isXrcTx(block) && xrcEngine != null ? xrcEngine.gasBid(block) : getTxFee(block);
             byte[] address = null;
             if (isAccountTx(block)) {
                 List<Address> refs = block.getLinks();
@@ -656,6 +808,10 @@ public class BlockchainImpl implements Blockchain {
         if (!isTxBlock(block)) {
             return XAmount.ZERO;
         }
+        if (isXrcTx(block)) {
+            // XRC transactions have no ledger fee; gas is paid inside the contract execution.
+            return XAmount.ZERO;
+        }
         XdagBlock xdagBlock = block.getXdagBlock();
         if (xdagBlock == null) {
             return XAmount.ZERO;
@@ -663,13 +819,28 @@ public class BlockchainImpl implements Blockchain {
             Bytes32 header = Bytes32.wrap(xdagBlock.getField(0).getData());
             XAmount fee = XAmount.of(header.getLong(24, ByteOrder.LITTLE_ENDIAN), XUnit.NANO_XDAG);
             if (fee.compareTo(XAmount.ZERO) == 0) {
-                return MIN_GAS.multiply(outPutNum(block));
+                return LEGACY_TRANSFER_FEE.multiply(outPutNum(block));
             } else if (fee.isNegative()) {
                 return XAmount.ZERO;
             } else {
-                return fee.add(MIN_GAS.multiply(outPutNum(block)));
+                return fee.add(LEGACY_TRANSFER_FEE.multiply(outPutNum(block)));
             }
         }
+    }
+
+    /**
+     * Whether a block commits an XRC contract operation (its REMARK starts with the XRC magic).
+     */
+    public boolean isXrcTx(Block block) {
+        if (block == null || block.getInfo() == null) {
+            return false;
+        }
+        if (xrcEngine != null) {
+            return xrcEngine.isXrcTransaction(block);
+        }
+        // With XRC disabled every block follows the legacy remark and fee rules, including a
+        // printable memo that happens to start with XRC1.
+        return false;
     }
 
     /**
@@ -758,15 +929,15 @@ public class BlockchainImpl implements Blockchain {
     }
 
     public XAmount outPutLimit(Block block) {
-        if (!isTxBlock(block)) {
+        if (!isTxBlock(block) || isXrcTx(block)) {
             return XAmount.ZERO;
         }
         XAmount allFee = getTxFee(block);
         int num = outPutNum(block);
         if (num == -1) {
             return XAmount.ZERO;
-        } else if (MIN_GAS.compareTo(allFee.divide(num)) > 0) {
-            return MIN_GAS;
+        } else if (LEGACY_TRANSFER_FEE.compareTo(allFee.divide(num)) > 0) {
+            return LEGACY_TRANSFER_FEE;
         } else {
             return allFee.divide(num);
         }
@@ -988,6 +1159,10 @@ public class BlockchainImpl implements Blockchain {
             log.debug("now pretop : {}", xdagTopStatus.getPreTop() == null ? "null" : Bytes32.wrap(xdagTopStatus.getPreTop()).toHexString());
             for (Block tmp = getBlockByHash(Bytes32.wrap(xdagTopStatus.getTop()), true); tmp != null
                     && !blockEqual(block, tmp); tmp = getMaxDiffLink(tmp, true)) {
+                if (xrcEngine != null && xrcEngine.isStateCorrupted()) {
+                    log.error("Main-chain unwind aborted: contract state is corrupted and requires a resync");
+                    return;
+                }
                 BlockInfo info = blockStore.getBlockInfo(tmp.getHashLow());
                 if (info != null) {
                     tmp.getInfo().setFee(info.getFee());
@@ -1023,6 +1198,24 @@ public class BlockchainImpl implements Blockchain {
      * Execute block and return gas fee
      */
     private XAmount applyBlock(boolean flag, Block block) {
+        return applyBlock(flag, block, flag ? block : null, null);
+    }
+
+    /**
+     * A referenced block must exist while its referrer is being applied. A missing child would
+     * otherwise raise a bare NullPointerException and leave the node running with an incomplete
+     * DAG; mark contract state unsafe and fail loudly instead.
+     */
+    private void failMissingReference(Block parent, Address link) {
+        String message = "Missing referenced block " + link.getAddress().toHexString()
+                + " while applying " + parent.getHashLow().toHexString();
+        if (xrcEngine != null) {
+            xrcEngine.markIntegrityFailure(message);
+        }
+        throw new IllegalStateException(message);
+    }
+
+    private XAmount applyBlock(boolean flag, Block block, Block mainBlock, XrcBlockContext xrcContext) {
         // Block already processed
         if ((block.getInfo().flags & BI_MAIN_REF) != 0) {
             return XAmount.ZERO.subtract(XAmount.ONE);
@@ -1043,11 +1236,17 @@ public class BlockchainImpl implements Blockchain {
         for (Address link : links) {
             if (!link.isAddress) {
                 Block ref = getBlockByHash(link.getAddress(), false);
+                if (ref == null) {
+                    failMissingReference(block, link);
+                }
                 if ((ref.getInfo().flags & BI_MAIN_REF) != 0) continue;
                 ref = getBlockByHash(link.getAddress(), true);
+                if (ref == null) {
+                    failMissingReference(block, link);
+                }
                 ref.getInfo().setFee(XAmount.ZERO);
 
-                XAmount childGas = applyBlock(false, ref);
+                XAmount childGas = applyBlock(false, ref, mainBlock, xrcContext);
 
                 int refFlag = ref.getInfo().getFlags() & ~(BI_OURS | BI_REMARK);
                 int executionState = 0;
@@ -1151,6 +1350,27 @@ public class BlockchainImpl implements Blockchain {
 
         updateBlockFlag(block, BI_APPLIED, true);
 
+        // Smart contract execution: only transaction blocks that are being applied by a main
+        // block reach this point exactly once (the BI_MAIN_REF guard above prevents replays).
+        if (xrcEngine != null && mainBlock != null && isTxBlock(block)) {
+            XrcExecutionResult xrcResult = xrcEngine.apply(block, mainBlock, xrcContext);
+            if (xrcResult != null) {
+                log.debug("XRC tx {} executed: success={}, gasUsed={}, contract={}",
+                        block.getHashLow().toHexString(), xrcResult.isSuccess(), xrcResult.getGasUsed(),
+                        xrcResult.getContractAddress().toHexString());
+                // The miner tip is part of the block's economic reward and must be visible to
+                // pools and explorers through Block.getFee(). The burned base fee is not a fee
+                // earned by anyone, so only the tip is added.
+                if (xrcResult.getReceipt() != null) {
+                    long tip = Math.max(0L, xrcResult.getReceipt().getMinerFee());
+                    if (tip > 0) {
+                        XAmount tipAmount = XAmount.ofXAmount(tip);
+                        blockGas = blockGas.add(tipAmount);
+                    }
+                }
+            }
+        }
+
 //        XAmount totalFee = gasCollected.add(blockGas);
 //        block.getInfo().setFee(totalFee);
         if (!flag && isTxBlock(block)) {
@@ -1175,6 +1395,10 @@ public class BlockchainImpl implements Blockchain {
         List<Address> links = block.getLinks();
         Collections.reverse(links); // must be reverse
         if ((block.getInfo().flags & BI_APPLIED) != 0) {
+            // Undo contract state before the ledger movements are reverted below.
+            if (xrcEngine != null) {
+                xrcEngine.revert(block);
+            }
             // TX block created by wallet or pool will not set fee = minGas, set here
 //            if (!block.getInputs().isEmpty() && block.getFee().equals(XAmount.ZERO)) {
 //                block.getInfo().setFee(getTxFee(block));
@@ -1203,8 +1427,12 @@ public class BlockchainImpl implements Blockchain {
                         addressStore.updateTxQuantity(address, exeNonce.subtract(UInt64.ONE));
                         log.info("current nonce subtract one");
                     } else if (link.getType() == XDAG_FIELD_OUTPUT) {
-                        // When add amount in 'Apply' subtract fee, so unApply also subtract fee
-                        subtractAmount(BasicUtils.hash2byte(link.getAddress()), link.getAmount().subtract(block.getFee().divide(outPutNum(block))), block);
+                        // Mirror applyBlock exactly: every OUTPUT link is credited
+                        // (amount - outPutLimit). Using outPutLimit (instead of fee/outputs)
+                        // keeps apply/unapply symmetric when a transaction references
+                        // zero-value payload blocks, which also count as outputs.
+                        subtractAmount(BasicUtils.hash2byte(link.getAddress()),
+                                link.getAmount().subtract(outPutLimit(block)), block);
                     }
                 }
 
@@ -1278,9 +1506,28 @@ public class BlockchainImpl implements Blockchain {
             acceptAmount(block, reward);
             xdagStats.nmain++;
 
+            // Per-main-block gas accounting spans every contract transaction applied by this block.
+            XrcBlockContext xrcContext = xrcEngine != null && xrcEngine.isActivated(mainNumber)
+                    ? xrcEngine.beginBlock(block)
+                    : null;
+
             // Recursively execute blocks referenced by main block and get fees
-            XAmount mainBlockFee = applyBlock(true, block); //the mainBlock may have tx, return the fee to itself.
+            XAmount mainBlockFee;
+            try {
+                mainBlockFee = applyBlock(true, block, block, xrcContext); //the mainBlock may have tx, return the fee to itself.
+            } catch (RuntimeException e) {
+                if (xrcContext != null) {
+                    xrcEngine.abortBlock(xrcContext);
+                }
+                log.error("Failed to apply main block {}, stopping its application",
+                        block.getHashLow().toHexString(), e);
+                return;
+            }
             if (mainBlockFee.compareTo(XAmount.ZERO) < 0) {// normal mainBlock will not go into this
+                // The block was not applied (duplicate or rejected); do not advance the gas market.
+                if (xrcContext != null) {
+                    xrcEngine.abortBlock(xrcContext);
+                }
                 return;
             } else {
                 acceptAmount(block, mainBlockFee); //add the fee
@@ -1290,6 +1537,10 @@ public class BlockchainImpl implements Blockchain {
             // Main block REF points to itself
             // TODO: Add fee
             updateBlockRef(block, new Address(block));
+
+            if (xrcContext != null) {
+                xrcEngine.finishBlock(xrcContext);
+            }
 
             if (randomx != null) {
                 randomx.randomXSetForkTime(block);
@@ -1314,6 +1565,17 @@ public class BlockchainImpl implements Blockchain {
             xdagStats.nmain--;
 
             acceptAmount(block, XAmount.ZERO.subtract(reward));
+            // The gas-market digest must be restored before transaction journals are reverted,
+            // because each journal restores the digest that existed before its transaction.
+            if (xrcEngine != null) {
+                try {
+                    xrcEngine.unwindBlock(block);
+                } catch (RuntimeException e) {
+                    log.error("XRC unwind failed at height {}, aborting the main-chain unwind",
+                            block.getInfo().getHeight(), e);
+                    return;
+                }
+            }
             unApplyBlock(block, true);
 
             acceptAmount(block, XAmount.ZERO.subtract(block.getFee()));
@@ -1677,6 +1939,9 @@ public class BlockchainImpl implements Blockchain {
 
         Block b = memOrphanPool.get(Bytes32.wrap(keyHashlow));
         if (b == null) {
+            b = payloadPool.get(Bytes32.wrap(keyHashlow));
+        }
+        if (b == null) {
             b = blockStore.getBlockByHash(keyHashlow, isRaw);
         }
         return b;
@@ -1797,6 +2062,159 @@ public class BlockchainImpl implements Blockchain {
 
     }
 
+
+    /**
+     * Buffers a payload block without persisting or relaying it. The block is served to peers that
+     * request it by hash, and is promoted once a valid transaction pays for its chain.
+     *
+     * @param originPeer peer that delivered the block, used for the per-peer pool quota
+     */
+    private ImportResult acceptPayloadBlock(Block block, String originPeer) {
+        ImportResult result = ImportResult.IN_MEM;
+        try {
+            XrcPayload.ChunkMeta meta = XrcPayload.readMeta(block);
+            if (meta.version != XrcConstants.VERSION) {
+                result = ImportResult.INVALID_BLOCK;
+                result.setErrorInfo("Unsupported XRC payload version " + (meta.version & 0xff));
+                return result;
+            }
+            if (XrcOp.of(meta.op) == null) {
+                result = ImportResult.INVALID_BLOCK;
+                result.setErrorInfo("Unknown XRC payload operation " + (meta.op & 0xff));
+                return result;
+            }
+            if (meta.chunkCount <= 0 || meta.chunkCount > XrcConstants.MAX_PAYLOAD_CHUNKS
+                    || meta.chunkIndex < 0 || meta.chunkIndex >= meta.chunkCount) {
+                result = ImportResult.INVALID_BLOCK;
+                result.setErrorInfo("Invalid XRC payload chunk metadata");
+                return result;
+            }
+            if (payloadPool.contains(block.getHashLow())) {
+                return ImportResult.IN_MEM;
+            }
+            if (!payloadPool.put(block, originPeer)) {
+                // The peer is over its quota, or evicting anything else would drop a pinned chain.
+                result = ImportResult.IN_MEM;
+                result.setErrorInfo("XRC payload pool is full for peer " + originPeer);
+                log.debug("Dropped XRC payload block {} from peer {}: pool quota reached",
+                        block.getHashLow(), originPeer);
+                return result;
+            }
+            log.debug("Buffered XRC payload block {} ({} of {}) from {}", block.getHashLow(),
+                    meta.chunkIndex + 1, meta.chunkCount, originPeer == null ? "local" : originPeer);
+            return ImportResult.IN_MEM;
+        } catch (Throwable t) {
+            result = ImportResult.INVALID_BLOCK;
+            result.setErrorInfo("Malformed XRC payload block: " + t.getMessage());
+            return result;
+        }
+    }
+
+    /**
+     * Persists the payload chain referenced by a validated transaction and drops the memory
+     * copies. Payload blocks are written before the transaction so that a restart cannot leave a
+     * connected transaction without its data.
+     */
+    private boolean promotePayloadChain(Block txBlock) {
+        try {
+            XrcRemark remark = XrcRemark.parse(txBlock.getInfo().getRemark());
+            if (remark == null || remark.getChunkCount() <= 0) {
+                return false;
+            }
+            List<Address> refs = XrcPayload.collectPayloadRefs(txBlock);
+            if (refs.size() != 1) {
+                return false;
+            }
+            Bytes32 head = refs.get(0).getAddress();
+            int chunkCount = remark.getChunkCount();
+
+            // First pass: locate every chunk without writing anything. Some chunks may already
+            // be persisted (partial promotion before a crash), the rest must be in the pool.
+            List<Block> toWrite = new ArrayList<>();
+            List<Bytes32> pooledHashes = new ArrayList<>();
+            Bytes32 next = head;
+            for (int i = 0; i < chunkCount; i++) {
+                Block payload = payloadPool.get(next);
+                boolean fromPool = payload != null;
+                if (payload == null) {
+                    payload = getBlockByHash(next, true);
+                }
+                if (payload == null || !XrcPayload.isPayloadBlock(payload)) {
+                    log.warn("XRC payload chain of {} is incomplete at chunk {} ({})",
+                            txBlock.getHashLow().toHexString(), i, next);
+                    return false;
+                }
+                if (fromPool) {
+                    toWrite.add(payload);
+                    pooledHashes.add(next);
+                }
+                if (i < chunkCount - 1) {
+                    next = XrcPayload.readNext(payload);
+                    if (next == null) {
+                        log.warn("XRC payload chain of {} ends at chunk {} of {}",
+                                txBlock.getHashLow().toHexString(), i, chunkCount);
+                        return false;
+                    }
+                }
+            }
+
+            // Write the missing chunks. On failure remove what this call wrote so the pool and
+            // the block store remain consistent and the transaction can be retried later.
+            List<Bytes32> written = new ArrayList<>();
+            try {
+                for (Block payload : toWrite) {
+                    written.add(payload.getHashLow());
+                    saveBlock(payload);
+                }
+            } catch (Throwable t) {
+                for (Bytes32 hash : written) {
+                    try {
+                        blockStore.deletePayloadBlock(hash);
+                    } catch (Throwable cleanupFailure) {
+                        log.warn("Failed to roll back partially promoted payload {}",
+                                hash.toHexString(), cleanupFailure);
+                    }
+                }
+                log.warn("Failed to persist XRC payload chain for {}",
+                        txBlock.getHashLow().toHexString(), t);
+                return false;
+            }
+
+            for (Bytes32 hash : pooledHashes) {
+                payloadPool.remove(hash);
+            }
+            // The transaction paid for this chain. Track it so abandoned chains (never included
+            // in a main block) can be reclaimed after the retention window.
+            if (xrcEngine != null) {
+                xrcEngine.onPayloadChainPromoted(head, txBlock.getHashLow(), chunkCount,
+                        xdagStats.nmain);
+            }
+            payloadPool.unpin(head);
+            return true;
+        } catch (Throwable t) {
+            log.warn("Failed to promote XRC payload chain for {}", txBlock.getHashLow().toHexString(), t);
+            return false;
+        }
+    }
+
+    /**
+     * XRC value lives in the envelope, not in the ledger INPUT/OUTPUT links. Allowing ledger
+     * amounts here would let a caller move value while the contract execution is failing, which
+     * is the historical fee-bypass path.
+     */
+    private boolean hasZeroLedgerAmounts(Block block) {
+        for (Address link : block.getLinks()) {
+            if (link == null || link.getAmount() == null) {
+                continue;
+            }
+            // XRC value must never travel through a ledger link, whatever its field type.
+            if (!link.getAmount().isZero()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public boolean isExtraBlock(Block block) {
         return (block.getTimestamp() & 0xffff) == 0xffff && block.getNonce() != null && !block.isSaved();
     }
@@ -1806,8 +2224,40 @@ public class BlockchainImpl implements Blockchain {
         return this.xdagStats;
     }
 
+    /**
+     * Whether the contract state can be unwound from {@code currentHeight} back to the common
+     * ancestor with the journals still on disk.
+     */
+    static boolean isReorgWithinJournalWindow(long currentHeight, long ancestorHeight) {
+        return currentHeight - ancestorHeight <= XrcConstants.JOURNAL_RETENTION_BLOCKS;
+    }
+
     public boolean canUseInput(Block block) {
-        List<PublicKey> keys = block.verifiedKeys();
+        return canUseInput(block, block.verifiedKeys());
+    }
+
+    /**
+     * Signature checks that do not need referenced blocks: every address input must be covered by
+     * one of the block's verified public keys. Non-address inputs are verified later, once their
+     * referenced output blocks are available.
+     */
+    public boolean canVerifyInputSignatures(Block block, List<PublicKey> keys) {
+        List<Address> inputs = block.getInputs();
+        if (inputs == null || inputs.isEmpty()) {
+            return true;
+        }
+        if (keys.isEmpty()) {
+            return false;
+        }
+        for (Address in : inputs) {
+            if (in.isAddress && !verifyBlockSignature(in, keys)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean canUseInput(Block block, List<PublicKey> keys) {
         List<Address> inputs = block.getInputs();
         if (inputs == null || inputs.isEmpty()) {
             return true;
@@ -1912,8 +2362,12 @@ public class BlockchainImpl implements Blockchain {
 
     public boolean checkMineAndAdd(Block block) {
         List<ECKeyPair> ourkeys = wallet.getAccounts();
-        // Only one output signature
+        // Only one output signature. Blocks that carry no signature (for example XRC payload
+        // blocks, which are pure data carriers) simply cannot be "our" blocks.
         Signature signature = block.getOutsig();
+        if (signature == null || ourkeys == null || ourkeys.isEmpty()) {
+            return false;
+        }
         // Iterate through all keys
         for (int i = 0; i < ourkeys.size(); i++) {
             ECKeyPair ecKey = ourkeys.get(i);
@@ -1973,12 +2427,34 @@ public class BlockchainImpl implements Blockchain {
             long nanoDiffAmount = diff.toXAmount().toLong();
             res = res.plus(long2UnsignedLong(fork_height - 1).times(long2UnsignedLong(nanoDiffAmount)));
         }
-        return XAmount.ofXAmount(res.longValue());
+        XAmount issued = XAmount.ofXAmount(res.longValue());
+        XAmount burned = getBurnedSupply();
+        return issued.compareTo(burned) <= 0 ? XAmount.ZERO : issued.subtract(burned);
+    }
+
+    /**
+     * Gas base fees burned by the contract engine, expressed in nano XDAG for supply reporting.
+     */
+    @Override
+    public XAmount getBurnedSupply() {
+        if (xrcEngine == null) {
+            return XAmount.ZERO;
+        }
+        long burned = xrcEngine.getBurnedSupplyNative();
+        if (burned <= 0) {
+            return XAmount.ZERO;
+        }
+        return XAmount.ofXAmount(burned);
     }
 
     @Override
     public List<Block> getBlocksByTime(long starttime, long endtime) {
         return blockStore.getBlocksUsedTime(starttime, endtime);
+    }
+
+    @Override
+    public List<Block> getPoolBlocksByTime(long starttime, long endtime) {
+        return payloadPool.blocksInRange(starttime, endtime);
     }
 
     @Override

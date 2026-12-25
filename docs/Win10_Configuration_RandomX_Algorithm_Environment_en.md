@@ -1,5 +1,7 @@
 # Win10 Configuration RandomX Algorithm Environment
 
+> [English](Win10_Configuration_RandomX_Algorithm_Environment_en.md) | [中文](Win10_Configuration_RandomX_Algorithm_Environment_zh.md)
+
 ### Enable local security group policy
 
 This step is only required for home version users, and the professional version opens the local security group policy by default, and users do not need to operate

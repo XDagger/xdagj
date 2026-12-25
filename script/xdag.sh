@@ -4,8 +4,6 @@ ulimit -n unlimited
 
 XDAG_VERSION="${project.version}"
 XDAG_JARNAME="xdagj-${XDAG_VERSION}-executable.jar"
-XDAG_OPTS="-t"
-
 # Linux Java Home
 #JAVA_HOME="/usr/local/java/"
 

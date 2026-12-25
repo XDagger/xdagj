@@ -35,13 +35,17 @@ public class JsonRpcErrorResponse {
     @JsonProperty("jsonrpc")
     private String jsonrpc = "2.0";
 
+    /**
+     * JSON-RPC allows the id to be a string, a number or null. Keeping it as {@link Object}
+     * avoids the unboxing NPE that a primitive int caused when the request could not be parsed.
+     */
     @JsonProperty("id")
-    private int id;
+    private Object id;
 
     @JsonProperty("error")
     private JsonRpcError error;
 
-    public JsonRpcErrorResponse(int id, JsonRpcError error) {
+    public JsonRpcErrorResponse(Object id, JsonRpcError error) {
         this.id = id;
         this.error = error;
     }

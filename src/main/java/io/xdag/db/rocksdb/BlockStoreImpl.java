@@ -483,6 +483,42 @@ public class BlockStoreImpl implements BlockStore {
 //        }
     }
 
+    @Override
+    public boolean deletePayloadBlock(Bytes32 hashlow) {
+        if (hashlow == null) {
+            return false;
+        }
+        Block block = getBlockByHash(hashlow, true);
+        if (block == null || !io.xdag.xrc.XrcPayload.isPayloadBlock(block)) {
+            return false;
+        }
+        timeSource.delete(BlockUtils.getTimeKey(block.getTimestamp(), hashlow));
+        reverseBlockSums(block);
+        blockSource.delete(hashlow.toArray());
+        indexSource.delete(BytesUtils.merge(HASH_BLOCK_INFO, hashlow.toArray()));
+        BlockInfo info = getBlockInfo(hashlow);
+        if (info != null && info.getHeight() >= 0) {
+            byte[] heightKey = BlockUtils.getHeight(info.getHeight());
+            byte[] mapped = indexSource.get(heightKey);
+            if (mapped != null && equalBytes(mapped, hashlow.toArray())) {
+                indexSource.delete(heightKey);
+            }
+        }
+        removeOurBlock(hashlow.toArray());
+        return true;
+    }
+
+    /** Reverses the time-range sums recorded when the block was stored. */
+    private void reverseBlockSums(Block block) {
+        long size = 512;
+        long sum = block.getXdagBlock().getSum();
+        long time = block.getTimestamp();
+        List<String> filename = FileUtils.getFileName(time);
+        for (int i = 0; i < filename.size(); i++) {
+            updateSum(filename.get(i), -sum, -size, (time >> (40 - 8 * i)) & 0xff);
+        }
+    }
+
     public boolean hasBlock(Bytes32 hashlow) {
         return blockSource.get(hashlow.toArray()) != null;
     }
@@ -612,6 +648,27 @@ public class BlockStoreImpl implements BlockStore {
 
     public void setSnapshotBoot() {
         indexSource.put(new byte[]{SNAPSHOT_BOOT}, BytesUtils.intToBytes(1, false));
+    }
+
+    public long getSnapshotHeight() {
+        byte[] data = indexSource.get(new byte[]{SNAPSHOT_HEIGHT});
+        if (data == null || data.length < 8) {
+            return 0L;
+        }
+        long height = 0;
+        for (byte b : data) {
+            height = (height << 8) | (b & 0xffL);
+        }
+        return height;
+    }
+
+    public void saveSnapshotHeight(long height) {
+        byte[] data = new byte[8];
+        for (int i = 7; i >= 0; i--) {
+            data[i] = (byte) height;
+            height >>>= 8;
+        }
+        indexSource.put(new byte[]{SNAPSHOT_HEIGHT}, data);
     }
 
     public void savePreSeed(byte[] preseed) {

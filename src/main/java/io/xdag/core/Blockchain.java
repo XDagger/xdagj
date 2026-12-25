@@ -40,6 +40,12 @@ public interface Blockchain {
     // Try to connect a new block to the blockchain
     ImportResult tryToConnect(Block block);
 
+    /**
+     * Connects a block that was delivered by {@code originPeer}. The peer identity is used to
+     * apply per-peer quotas to buffered XRC payloads; it does not influence consensus.
+     */
+    ImportResult tryToConnect(Block block, String originPeer);
+
     // Create a new block with given parameters
     Block createNewBlock(
             Map<Address, ECKeyPair> pairs,
@@ -79,11 +85,25 @@ public interface Blockchain {
     // Calculate reward for given main block number
     XAmount getReward(long nmain);
 
-    // Calculate total supply at given main block number
+    /**
+     * Total supply issued at the given main block number, net of the gas base fees burned by the
+     * contract engine. Without XRC the value equals the issuance schedule.
+     */
     XAmount getSupply(long nmain);
+
+    /**
+     * Native-units-to-nano gas fees destroyed by the contract engine since genesis.
+     */
+    XAmount getBurnedSupply();
 
     // Get blocks within specified time range
     List<Block> getBlocksByTime(long starttime, long endtime);
+
+    /**
+     * Payload blocks buffered in the in-memory pool whose timestamp is inside the range. They are
+     * not persisted yet but must be served to peers that sync the corresponding transactions.
+     */
+    List<Block> getPoolBlocksByTime(long starttime, long endtime);
 
     // Start main chain check thread with given period
     void startCheckMain(long period);
