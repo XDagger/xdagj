@@ -29,8 +29,10 @@ import io.xdag.Wallet;
 import io.xdag.config.DevnetConfig;
 import io.xdag.core.Block;
 import io.xdag.core.BlockInfo;
+import io.xdag.core.BlockchainImpl;
 import io.xdag.crypto.SampleKeys;
 import io.xdag.crypto.keys.ECKeyPair;
+import io.xdag.db.AddressStore;
 import io.xdag.db.SnapshotManifest;
 import io.xdag.db.rocksdb.AddressStoreImpl;
 import io.xdag.db.rocksdb.BlockStoreImpl;
@@ -326,5 +328,24 @@ public class XrcSnapshotGuardTest {
             Throwable cause = expected.getCause() == null ? expected : expected.getCause();
             assertTrue(cause.getMessage(), cause.getMessage().contains("live CONTRACT state digest mismatch"));
         }
+    }
+
+    @Test
+    public void testNetworkMismatchIsRefusedBeforeImportWhenXrcIsDisabled() throws Exception {
+        prepareConfig(true, SNAPSHOT_HEIGHT);
+        config.setXrcEnabled(false);
+        writeSnapshotContract(SNAPSHOT_HEIGHT, null, null, "testnet", 0x5846);
+        Kernel kernel = kernelWithStores();
+        AddressStore addressStore = Mockito.mock(AddressStore.class);
+        kernel.setAddressStore(addressStore);
+
+        try {
+            new BlockchainImpl(kernel);
+            fail("a snapshot from another network must be refused even when XRC is disabled");
+        } catch (IllegalStateException expected) {
+            Throwable cause = expected.getCause() == null ? expected : expected.getCause();
+            assertTrue(cause.getMessage(), cause.getMessage().contains("network mismatch"));
+        }
+        Mockito.verifyNoInteractions(addressStore);
     }
 }

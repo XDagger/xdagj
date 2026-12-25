@@ -205,7 +205,11 @@ public class BlockchainImpl implements Blockchain {
                 throw new IllegalStateException("snapshots are enabled and no snapshot is booted yet,"
                         + " but no snapshot manifest exists under the store directory");
             }
-            manifest.requireMatches(kernel.getConfig().getSnapshotSpec());
+            int expectedChainId = kernel.getConfig().getXrcSpec() == null
+                    ? 0
+                    : kernel.getConfig().getXrcSpec().getXrcChainId();
+            manifest.requireMatches(kernel.getConfig().getSnapshotSpec(),
+                    kernel.getConfig().getNetwork(), expectedChainId);
 
             this.xdagStats = new XdagStats();
             this.xdagTopStatus = new XdagTopStatus();
